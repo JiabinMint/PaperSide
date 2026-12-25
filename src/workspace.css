@@ -65,6 +65,51 @@ textarea,
   pointer-events: none;
   outline: 1px dashed color-mix(in srgb, var(--muted) 48%, transparent);
 }
+#editor:not(.noteMode) #board {
+  display: none;
+}
+/* Keep text measurable for layout and PDF export even in reading mode. */
+#editor:not(.noteMode) #items {
+  visibility: hidden;
+}
+#editor:not(.noteMode) #tools,
+#editor:not(.noteMode) #undo,
+#editor:not(.noteMode) #redo,
+#editor:not(.noteMode) #fmt {
+  display: none !important;
+}
+#editor:not(.noteMode) #view {
+  background: var(--desk);
+}
+#noteModeBtn {
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  gap: 6px;
+  transition: background-color 140ms, color 140ms, border-color 140ms, box-shadow 140ms;
+}
+#noteModeBtn:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+#noteModeBtn.active,
+#noteModeBtn[aria-pressed='true'] {
+  color: #fff;
+  background: var(--confirm);
+  border-color: var(--confirm);
+  font-weight: 600;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--confirm) 38%, transparent);
+}
+#noteModeBtn.active:hover,
+#noteModeBtn[aria-pressed='true']:hover {
+  background: color-mix(in srgb, var(--confirm) 86%, black);
+}
+@media (max-width: 1220px) {
+  #noteModeBtn span {
+    display: none;
+  }
+}
 #view {
   background: color-mix(in srgb, var(--rail) 92%, var(--muted));
   overflow: clip;

@@ -5,3 +5,11 @@ bin/
 tmp/
 output/
 *.zip
+dist/
+*.log
+.vs/
+.DS_Store
+Data/
+portable.flag
+*.pfx
+.env

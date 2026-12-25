@@ -3,6 +3,8 @@ module.exports = async ({ page, click, wait, shot, start, exportPdf, paste }) =>
   const sample = async () => {
     await click('[data-act=sample]')
     await wait('.sheet canvas')
+    if ((await page.getAttribute('#noteModeBtn', 'aria-pressed')) !== 'true') await click('#noteModeBtn')
+    await page.keyboard.press('Control+0')
     await wait('.katex')
     await page.evaluate(() => document.fonts.ready.then(() => true))
   }

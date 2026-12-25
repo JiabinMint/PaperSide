@@ -1,0 +1,53 @@
+name: Windows build
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check release version
+        if: github.event_name == 'push'
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Version mismatch' }
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm test
+      - run: npm run release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PaperSide-win-x64
+          path: |
+            dist/PaperSide-win-x64.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PaperSide-win-x64
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" PaperSide-win-x64.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "PaperSide · 页外 $GITHUB_REF_NAME" \
+            --notes "Windows x64 用户请下载 PaperSide-win-x64.exe，双击运行。需要 WebView2 和 .NET Framework 4.8。首次运行会自动准备本机资源。详见仓库首页的使用说明。"

@@ -1,12 +1,16 @@
+import { prefs, setupSettings, fonts } from './settings.js'
+import { makeSplit } from './split.js'
+import { organizeTools, placements, foldFace } from './notes/organize.js'
+import { measureNote, freeNoteY } from './notes/layout.js'
 import * as pdfjs from 'pdfjs-dist'
 import { workspace } from './workspace.js'
-import { exportMarkdown } from './export-md.js'
-import { PDFDocument, degrees } from 'pdf-lib'
+import { exportMarkdown } from './notes/export-md.js'
+import { exportFile } from './notes/export-pdf.js'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import katex from 'katex'
-import { detectFormula, attachCommands, openBlock, parseTable, parseCode } from './note-input.js'
-import { commands, tableTemplates, insideCode } from './commands.js'
+import { detectFormula, attachCommands, openBlock, parseTable, parseCode } from './notes/note-input.js'
+import { commands, tableTemplates, insideCode } from './notes/commands.js'
 import {
   createElement,
   FolderOpen,
@@ -23,6 +27,11 @@ import {
   Type,
   Pencil,
   Highlighter,
+  FoldVertical,
+  AlignLeft,
+  Columns2,
+  Settings2,
+  Underline,
   MoveUpRight,
   Square,
   Circle,
@@ -30,7 +39,6 @@ import {
   ImagePlus,
   Undo2,
   Redo2,
-  Ellipsis,
   FileDown,
   FileText,
   Pin,
@@ -103,6 +111,7 @@ let doc,
   space = false
 let z = 1,
   locked = false,
+  noteMode = false,
   tx = 0,
   ty = 0,
   pg = 0,
@@ -153,8 +162,8 @@ function safeInkColor(color) {
   return color
 }
 const preferences = {
-  note: { color: colors[0], font: '微软雅黑', size: 15, bg: '#fffdf4' },
-  high: { color: colors[6], line: 15 },
+  note: { color: colors[0], font: prefs.font, size: prefs.size, bg: prefs.bg },
+  high: { color: colors[6], line: 15, style: 'free' },
   ink: { color: colors[1], line: 2 },
 }
 const defaults = (t) => preferences[t] || preferences.ink
@@ -189,7 +198,7 @@ function changed(content = true) {
   rev++
   status(Loader, '等待保存')
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => flush(), 550)
+  saveTimer = setTimeout(() => flush(), prefs.delay)
 }
 function flush(next) {
   if (next) pending = next
@@ -202,7 +211,7 @@ function flush(next) {
     }
     return
   }
-  const state = { version: 1, name, view: { z, tx, ty, locked }, nodes }
+  const state = { version: 1, name, view: savedView(), nodes }
   send('save', {
     state: JSON.stringify(state),
     key,
@@ -266,6 +275,9 @@ function go(action, args = {}) {
 }
 window.chrome.webview.addEventListener('message', async ({ data: m }) => {
   switch (m.action) {
+    case 'noteLocation':
+      openSettings.location(m)
+      break
     case 'windowState': {
       const max = $('#winMax')
       max.replaceChildren(icon(m.maximized ? Copy : Square))
@@ -290,7 +302,14 @@ window.chrome.webview.addEventListener('message', async ({ data: m }) => {
       const list = Array.isArray(m.tabs) ? m.tabs : []
       for (const item of list) {
         if (!item?.key || tabs.has(item.key)) continue
-        tabs.set(item.key, { key: item.key, name: item.name, path: item.path, lazy: true, undo: [], redo: [] })
+        tabs.set(item.key, {
+          key: item.key,
+          name: item.name,
+          path: item.path,
+          lazy: true,
+          undo: [],
+          redo: [],
+        })
       }
       layout?.draw()
       break
@@ -301,12 +320,16 @@ window.chrome.webview.addEventListener('message', async ({ data: m }) => {
         layout?.migrateGroup(m.migratedFrom, m.key)
         notify('已自动找回移动前的 ' + (m.migratedNotes || '') + ' 条页外笔记', 4500)
       }
-      scheduleTab(m)
+      if (pendingRight === m.key) {
+        pendingRight = null
+        scheduleTab({ ...m, right: true })
+      } else scheduleTab(m)
       break
     case 'focusTab':
       scheduleTab(m)
       break
     case 'openError':
+      pendingRight = null
       notify(m.message, 6500)
       break
     case 'ref':
@@ -349,6 +372,7 @@ window.chrome.webview.addEventListener('message', async ({ data: m }) => {
       busy()
       notify(m.message, 8000)
       if (m.op === 'save') {
+        openSettings.storageError('保存失败，目录未切换。' + m.message)
         switching = false
         queue = []
         dirty = true
@@ -383,17 +407,17 @@ function rect(e, n) {
   Object.assign(e.style, { left: px(n.x), top: px(n.y), width: px(n.w), height: n.h ? px(n.h) : 'auto' })
 }
 function point(x, y) {
-  return { x: (x - tx) / z, y: (y - view.offsetTop - ty) / z }
+  return { x: (x - view.offsetLeft - tx) / z, y: (y - view.offsetTop - ty) / z }
 }
 function center() {
-  return point(view.clientWidth / 2, view.offsetTop + view.clientHeight / 2)
+  return point(view.offsetLeft + view.clientWidth / 2, view.offsetTop + view.clientHeight / 2)
 }
 const board = el('div')
 board.id = 'board'
 view.prepend(board)
 let area
 function measureArea() {
-  const w = Math.max(300, ...pages.map((p) => p.w))
+  const w = Math.max(300, tabs.get(key).maxWidth)
   const bottom = pages.at(-1)
   area = {
     left: -w,
@@ -420,6 +444,7 @@ function place(e, n) {
   within(n)
   e.style.left = px(n.x)
   e.style.top = px(n.y)
+  if (n.type === 'note' && n.linkedIds?.length) syncExcerptLink(n)
 }
 function limitPan(offset, lo, hi, length) {
   const min = length - hi * z - 14,
@@ -440,8 +465,16 @@ let rendering = 0,
   refine
 function position(save = true) {
   if (!doc || !area) return
-  tx = limitPan(tx, area.left, area.right, view.clientWidth)
-  ty = limitPan(ty, area.top, area.bottom, view.clientHeight)
+  const panArea = noteMode
+    ? area
+    : {
+        left: 0,
+        right: Math.max(300, tabs.get(key).maxWidth),
+        top: 0,
+        bottom: pages.at(-1).y + pages.at(-1).h,
+      }
+  tx = limitPan(tx, panArea.left, panArea.right, view.clientWidth)
+  ty = limitPan(ty, panArea.top, panArea.bottom, view.clientHeight)
   // All objects are in unscaled PDF viewport coordinates. Only the camera moves.
   world.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + z + ')'
   const step = 20 * z * 2 ** -Math.floor(Math.log2(z))
@@ -467,6 +500,7 @@ function position(save = true) {
   clearTimeout(refine)
   refine = setTimeout(() => renderVisible(true), 170)
   if (!fmt.hidden && sel && !editing) positionFmt()
+  if (!selBar.hidden) hideSelBar()
   if (save) changed(false)
 }
 function setLock(value) {
@@ -489,15 +523,36 @@ function zoom(v, x = view.clientWidth / 2, y = view.clientHeight / 2) {
   z = s
   position()
 }
+function setNoteMode(on, adjust = false) {
+  noteMode = !!on
+  $('#editor').classList.toggle('noteMode', noteMode)
+  items.inert = !noteMode
+  const b = $('#noteModeBtn')
+  if (b) {
+    b.classList.toggle('active', noteMode)
+    b.setAttribute('aria-pressed', String(noteMode))
+    b.title = noteMode ? '关闭笔记模式（恢复纯净阅读）' : '打开笔记模式（显示工具与页外边框）'
+    const label = b.querySelector('span')
+    if (label) label.textContent = noteMode ? '笔记已开' : '笔记模式'
+  }
+  if (adjust && doc) {
+    if (!noteMode) chooseTool('select')
+    if (!locked) jump(pg, false, true)
+    else position()
+  }
+}
 function jump(index, fit = false, save = true) {
   if (locked && fit) return lockHint()
   let p = pages[clamp(index, 0, pages.length - 1)]
   if (!p) return
-  if (fit === 'width') z = clamp((view.clientWidth - 80) / p.w, 0.15, 5)
-  else if (fit === 'read') z = clamp((view.clientWidth - 86) / (p.w + 314), 0.8, 1.9)
+  const fitPad = noteMode ? 314 : 0
+  const txPad = noteMode ? 290 : 0
+  if (fit === 'actual') z = 1
+  else if (fit === 'width') z = clamp((view.clientWidth - 80) / p.w, 0.15, 5)
+  else if (fit === 'read') z = clamp((view.clientWidth - 86) / (p.w + fitPad), 0.8, 1.9)
   else if (fit)
-    z = clamp(Math.min((view.clientWidth - 95) / (p.w + 314), (view.clientHeight - 52) / p.h), 0.25, 2.25)
-  tx = Math.max(44, (view.clientWidth - (p.w + 290) * z) / 2)
+    z = clamp(Math.min((view.clientWidth - 95) / (p.w + fitPad), (view.clientHeight - 52) / p.h), 0.25, 2.25)
+  tx = Math.max(44, (view.clientWidth - (p.w + txPad) * z) / 2)
   if (p.w * z > view.clientWidth - 80) tx = 40
   ty = 26 - p.y * z
   position(save)
@@ -555,7 +610,8 @@ function drain() {
   flush(async () => {
     try {
       const op = queue.shift()
-      if (op.close) await closeTab(op.key)
+      if (op.right) await openRight(op)
+      else if (op.close) await closeTab(op.key)
       else if (op.key !== key || !doc) await switchTab(op)
     } catch (e) {
       error(e)
@@ -569,7 +625,8 @@ function drain() {
 function park() {
   if (!doc) return
   const t = tabs.get(key)
-  t.view = { tx, ty, z, locked }
+  t.view = savedView()
+  beforeSplit = null
   t.nodes = nodes
   t.undo = undo
   t.redo = redo
@@ -580,12 +637,15 @@ function park() {
   clearTimeout(refine)
   cancelAnimationFrame(rendering)
   clearTimeout(saveTimer)
-  for (const p of pages) {
+  navBackStack = []
+  navBackBtn.hidden = true
+  for (const p of visiblePages) {
     p.task?.cancel()
     p.task = null
     p.scale = 0
     p.e.replaceChildren()
   }
+  visiblePages.clear()
   $('#pages').replaceChildren()
   items.replaceChildren()
   doc = null
@@ -614,7 +674,7 @@ async function loadTab(t) {
       layouts.push(p)
       y += p.h + 24
     }
-    Object.assign(t, { pdf, bytes, pages: layouts })
+    Object.assign(t, { pdf, bytes, pages: layouts, maxWidth: layouts.reduce((w, p) => Math.max(w, p.w), 1) })
   } catch (e) {
     await pdf.destroy()
     throw e
@@ -676,6 +736,7 @@ async function switchTab(op) {
   match = -1
   layout.draw()
   setLock(!!t.view?.locked)
+  setNoteMode(t.view?.noteMode ?? prefs.notes, false)
   if (t.sample && !t.view) sample()
   measureArea()
   paintAll()
@@ -684,20 +745,26 @@ async function switchTab(op) {
   if (t.view) {
     ;({ z, tx, ty } = t.view)
     position(false)
-  } else jump(0, t.sample ? true : 'read', false)
+  } else jump(0, t.sample || prefs.fit === 'page' ? true : prefs.fit, false)
+  split.refresh()
+  if (split.key) resizePrimary(true)
   status(CheckCheck, '本机自动保存')
   send('activate', { key })
   saveSession()
   view.focus({ preventScroll: true })
+  trimCache()
+}
+function trimCache() {
   // Only three warm PDF engines. Keep notes and undo stacks even after eviction.
   const warm = Array.from(tabs.values())
-    .filter((item) => item.pdf)
+    .filter((item) => item.pdf && item.key !== key && item.key !== split.key)
     .sort((a, b) => b.used - a.used)
-  for (const item of warm.slice(3)) unload(item)
+  for (const item of warm.slice(split.key && split.key !== key ? 1 : 2)) unload(item)
 }
 async function closeTab(id) {
   const t = tabs.get(id)
   if (!t) return
+  if (id === split.key) split.close()
   const order = layout.order(),
     idx = order.indexOf(id)
   if (key === id) {
@@ -717,6 +784,7 @@ async function closeTab(id) {
     }
   }
   tabs.delete(id)
+  split.refresh()
   if (!t.lazy) {
     unload(t)
     send('release', { key: id })
@@ -733,11 +801,13 @@ function cycleTab(offset) {
     else scheduleTab({ key: nextId })
   }
 }
+// Only revisit the old and new viewport, even on papers with thousands of pages.
+const visiblePages = new Set()
 function renderVisible(sharp) {
   if (!doc) return
   let first = nearest((-ty - 260) / z),
     last = nearest((view.clientHeight + 260 - ty) / z)
-  for (let p of pages) {
+  for (let p of visiblePages) {
     if (p.index < first || p.index > last) {
       if (p.task || p.scale) {
         p.task?.cancel()
@@ -746,9 +816,14 @@ function renderVisible(sharp) {
         p.scale = 0
         p.page.cleanup()
       }
-      continue
+      visiblePages.delete(p)
     }
-    let s = Math.min(Math.max(z * devicePixelRatio * 1.55, 0.28), Math.sqrt(12e6 / (p.w * p.h)), 5)
+  }
+  const quality = { eco: 1, balanced: 1.55, sharp: 2 }[prefs.quality]
+  for (let i = first; i <= last; i++) {
+    const p = pages[i]
+    visiblePages.add(p)
+    let s = Math.min(Math.max(z * devicePixelRatio * quality, 0.28), Math.sqrt(12e6 / (p.w * p.h)), 5)
     if (!p.task && (!p.scale || (sharp && Math.abs(Math.log(p.scale / s)) > 0.18))) render(p, s)
   }
 }
@@ -778,6 +853,10 @@ async function render(p, s) {
         p.e.append(layer)
         markHits(p)
       }
+    }
+    if (!p.e.querySelector('.annotLayer') && z > 0.22) {
+      if (p.annots === undefined) p.annots = await p.page.getAnnotations()
+      if (p.task === task && p.annots.length) mountAnnots(p)
     }
   } catch (e) {
     if (e.name !== 'RenderingCancelledException') console.warn(e)
@@ -824,10 +903,10 @@ function sample() {
   ]
 }
 function arrow(x, y, u, v) {
+  return { id: uid(), type: 'arrow', ...defaults('ink'), ...lineGeometry(x, y, u, v) }
+}
+function lineGeometry(x, y, u, v) {
   return {
-    id: uid(),
-    type: 'arrow',
-    ...defaults('ink'),
     x: Math.min(x, u) - 12,
     y: Math.min(y, v) - 12,
     w: Math.abs(x - u) + 24,
@@ -837,6 +916,26 @@ function arrow(x, y, u, v) {
       [u - Math.min(x, u) + 12, v - Math.min(y, v) + 12],
     ],
   }
+}
+
+function syncExcerptLink(note) {
+  const link = nodes.find((n) => n.type === 'arrow' && n.curve && note.linkedIds.includes(n.id))
+  if (!link) return
+  // Endpoints are stored relative to the connector's own bounding box.
+  const x = link.x + link.pts[0][0],
+    y = link.y + link.pts[0][1]
+  const right = note.x + note.w,
+    height = note.h || 96
+  let u = x < note.x ? note.x - 4 : right + 4
+  let v = note.y + Math.min(24, height / 2)
+  if (x >= note.x && x <= right) {
+    u = clamp(x, note.x + 8, right - 8)
+    v = y < note.y + height / 2 ? note.y - 4 : note.y + height + 4
+  }
+  const end = link.pts.at(-1)
+  if (link.locked && link.x + end[0] === u && link.y + end[1] === v) return
+  Object.assign(link, lineGeometry(x, y, u, v), { locked: true })
+  paint(link)
 }
 
 const noteCss = `
@@ -932,8 +1031,30 @@ function shape(n) {
     b = n.pts.at(-1),
     [x, y] = a,
     [u, v] = b
-  let d = 'M' + n.pts.map((p) => p.join(' ')).join(' L')
-  if (n.type === 'arrow') {
+  let d =
+    n.type === 'high' && n.style === 'line'
+      ? 'M' + x + ' ' + y + ' L' + u + ' ' + v
+      : 'M' + n.pts.map((p) => p.join(' ')).join(' L')
+  if (n.type === 'arrow' && n.curve) {
+    const cx = Math.abs(u - x) * 0.48
+    d =
+      'M' +
+      x +
+      ' ' +
+      y +
+      ' C' +
+      (x + (u >= x ? cx : -cx)) +
+      ' ' +
+      y +
+      ' ' +
+      (u - (u >= x ? cx : -cx)) +
+      ' ' +
+      v +
+      ' ' +
+      u +
+      ' ' +
+      v
+  } else if (n.type === 'arrow') {
     const angle = Math.atan2(v - y, u - x),
       len = 7 + n.line * 1.6
     for (let f of [-0.5, 0.5])
@@ -970,43 +1091,30 @@ function shape(n) {
     'stroke-width': n.line,
     'stroke-linecap': 'round',
     'stroke-linejoin': 'round',
-    opacity: n.type === 'high' ? 0.42 : 1,
+    opacity: n.style === 'underline' ? 0.88 : n.type === 'high' ? 0.42 : n.curve ? 0.62 : 1,
   }))
     path.setAttribute(k, v)
+  if (n.dashed || n.pattern === 'dash') path.setAttribute('stroke-dasharray', '4 4')
+  if (n.pattern === 'dot') path.setAttribute('stroke-dasharray', '0.15 2.8')
   svg.append(path)
+  if (n.curve) {
+    for (const [px, py] of [
+      [x, y],
+      [u, v],
+    ]) {
+      const dot = document.createElementNS(svg.namespaceURI, 'circle')
+      dot.setAttribute('cx', px)
+      dot.setAttribute('cy', py)
+      dot.setAttribute('r', '2.5')
+      dot.setAttribute('fill', n.color)
+      dot.setAttribute('opacity', '0.7')
+      svg.append(dot)
+    }
+  }
   return svg
 }
 function fitNote(n, e) {
-  const c = e.firstChild
-  if (!c || c.tagName === 'TEXTAREA') return
-  // Measure at natural size first. Never replace a user-set width with the
-  // equation's intrinsic width, including after fonts finish loading.
-  const body = c.firstChild
-  const blocks = Array.from(body.querySelectorAll('.katex,table'))
-  body.style.cssText = ''
-  c.style.height = 'auto'
-  for (const block of blocks) block.style.zoom = ''
-  e.style.width = px(n.w)
-  if (!n.manualW) {
-    const natural = Math.max(body.scrollWidth, ...blocks.map((b) => b.offsetWidth))
-    const ceiling = Math.max(n.w, Math.min(640, area.right - n.x))
-    if (natural > n.w - 29) n.w = Math.min(ceiling, natural + 32)
-    e.style.width = px(n.w)
-  }
-  const inside = Math.max(1, n.w - 30)
-  for (const block of blocks.reverse()) {
-    const available = Math.min(inside, block.parentElement.clientWidth || inside)
-    const natural = Math.max(block.scrollWidth, block.offsetWidth)
-    if (natural > available) block.style.zoom = String(Math.max(0.001, (available - 1) / natural))
-  }
-  const measured = Math.max(1, body.scrollHeight, body.offsetHeight)
-  n.h = clamp(n.boxH || Math.ceil(measured + 26), 42, area.bottom - area.top)
-  if (measured > n.h - 26) {
-    body.style.width = px(inside)
-    body.style.alignSelf = 'center'
-    body.style.zoom = String(Math.max(0.001, (n.h - 27) / measured))
-  }
-  c.style.height = px(n.h)
+  measureNote(n, e, area)
   place(e, n)
 }
 function setNoteSize(n, width, height) {
@@ -1085,7 +1193,7 @@ function paint(n) {
       ? 'note' + (n.bg === 'transparent' ? ' clear' : '')
       : n.type === 'image'
         ? 'image'
-        : 'shape')
+        : 'shape' + (n.locked ? ' lockedHigh' : ''))
   rect(e, n)
   if (n.type === 'note') {
     const bgKey = bgKeyOf(n.bg)
@@ -1097,7 +1205,7 @@ function paint(n) {
     if (editing === n) {
       let a = el('textarea')
       a.value = n.text
-      a.placeholder = '输入 / 查找命令或论文笔记模板'
+      a.placeholder = n.excerpt ? '' : '输入 / 查找命令或论文笔记模板'
       a.spellcheck = false
       if (bgKey) {
         a.dataset.bgKey = bgKey
@@ -1150,6 +1258,15 @@ function paint(n) {
     delete e.dataset.bgKey
     delete e.dataset.paperClip
     e.append(shape(n))
+  }
+  const folded = n.type === 'note' && editing !== n && ['brief', 'pin'].includes(n.fold)
+  e.classList.toggle('folded', folded)
+  if (folded) {
+    const index = nodes.filter((o) => o.type === 'note').indexOf(n) + 1
+    const face = foldFace(n, index, el, () => setFold(n, 'full'))
+    if (n.x < 0) face.classList.add('edgeRight')
+    e.append(face)
+    return
   }
   e.classList.toggle('selected', sel === n)
   if (sel === n && !editing) {
@@ -1218,7 +1335,7 @@ function finish() {
   editSnapshot = null
   editStartText = ''
   editFresh = false
-  if (!n.text.trim()) {
+  if (!n.text.trim() && !n.excerpt) {
     nodes = nodes.filter((o) => o !== n)
     elem(n)?.remove()
     sel = null
@@ -1344,10 +1461,11 @@ function insertBlock(a, cmd, start = a.selectionStart, end = a.selectionEnd) {
   )
 }
 function newNote(pt) {
+  if (!noteMode) setNoteMode(true)
   finish()
   const preSnapshot = nodes.map(cloneNode)
   chooseTool('select')
-  const n = { ...pt, id: uid(), type: 'note', w: 238, ...defaults('note'), text: '' }
+  const n = { ...pt, id: uid(), type: 'note', w: prefs.width, ...defaults('note'), text: '' }
   within(n)
   const right = tx + (n.x + n.w) * z + 24,
     bottom = ty + (n.y + 108) * z + 24
@@ -1362,15 +1480,19 @@ function newNote(pt) {
 function remove(n = sel) {
   if (!n) return
   checkpoint()
-  nodes = nodes.filter((o) => o !== n)
-  elem(n)?.remove()
-  if (n === sel) select(null)
+  // Earlier versions copied the original excerpt's links onto duplicates.
+  const shared = new Set(nodes.filter((o) => o !== n).flatMap((o) => o.linkedIds || []))
+  const drop = new Set([n.id, ...(n.linkedIds || []).filter((id) => !shared.has(id))])
+  nodes = nodes.filter((o) => !drop.has(o.id))
+  for (const id of drop) document.getElementById(id)?.remove()
+  if (sel && drop.has(sel.id)) select(null)
   changed()
 }
 function duplicate() {
   if (!sel) return
   checkpoint()
   let n = { ...cloneNode(sel), id: uid(), x: sel.x + 24, y: sel.y + 24 }
+  delete n.linkedIds
   within(n)
   nodes.push(n)
   select(n)
@@ -1452,6 +1574,7 @@ function format() {
       changed()
     }
     format()
+    cursor()
   }
   if (type === 'note') {
     const bgDots = el('div', 'bgDots')
@@ -1459,7 +1582,10 @@ function format() {
       const b = btn(null, label, () => set('bg', hex))
       b.dataset.bgKey = k
       if (hex !== 'transparent') b.style.background = hex
-      b.className = 'dot' + (hex === 'transparent' ? ' clear' : '') + (String(data.bg).toLowerCase() === hex.toLowerCase() ? ' on' : '')
+      b.className =
+        'dot' +
+        (hex === 'transparent' ? ' clear' : '') +
+        (String(data.bg).toLowerCase() === hex.toLowerCase() ? ' on' : '')
       bgDots.append(b)
     }
     const picker = el('label', 'inkPicker')
@@ -1486,12 +1612,7 @@ function format() {
       bgDots,
       picker,
       sep(),
-      dropdown(
-        ['微软雅黑', '宋体', '楷体', '等线', 'Times New Roman', 'Arial', 'Consolas'],
-        data.font,
-        (v) => set('font', v),
-        '字体',
-      ),
+      dropdown(fonts, data.font, (v) => set('font', v), '字体'),
       size,
     )
   } else if (type !== 'image') {
@@ -1507,14 +1628,96 @@ function format() {
     c.value = data.color
     c.onchange = () => set('color', c.value)
     fmt.append(c, sep())
-    fmt.append(
-      dropdown(
-        [1, 2, 3, 5, 8, 12, 15, 20, 24].map((v) => [v, v + ' px']),
-        data.line,
-        (v) => set('line', +v),
-        '线宽',
-      ),
-    )
+    if (type === 'high') {
+      const currentStyle = data.style === 'line' ? 'line' : 'free'
+      const toggle = el('div', 'highStyleToggle')
+      toggle.setAttribute('role', 'group')
+      toggle.setAttribute('aria-label', '荧光笔形状')
+      const addStyleBtn = (val, label, svgPath) => {
+        const b = btn(
+          null,
+          label,
+          () => {
+            if (sel && !editing) checkpoint()
+            defaults('high').style = val
+            if (sel && sel.type === 'high') {
+              sel.style = val
+              paint(sel)
+              changed()
+            }
+            format()
+            cursor()
+          },
+          label,
+        )
+        const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        s.setAttribute('viewBox', '0 0 18 18')
+        s.setAttribute('aria-hidden', 'true')
+        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+        p.setAttribute('d', svgPath)
+        p.setAttribute('fill', 'none')
+        p.setAttribute('stroke', 'currentColor')
+        p.setAttribute('stroke-width', '2.1')
+        p.setAttribute('stroke-linecap', 'round')
+        s.append(p)
+        b.prepend(s)
+        const active = currentStyle === val
+        b.className = active ? 'active' : ''
+        b.setAttribute('aria-pressed', String(active))
+        toggle.append(b)
+      }
+      addStyleBtn('free', '曲线', 'M2.5 11.5 C5.5 4.5, 8.5 13.5, 11.5 7 C13 4.2, 14.5 9.5, 15.5 8')
+      addStyleBtn('line', '直线', 'M2.5 9 L15.5 9')
+      fmt.append(toggle, sep())
+    }
+    const minW = type === 'high' ? 4 : 1
+    const maxW = type === 'high' ? 40 : 24
+    const curW = clamp(Math.round(data.line || (type === 'high' ? 15 : 2)), minW, maxW)
+    const sliderWrap = el('div', 'strokeSlider')
+    sliderWrap.title = '拖动调整笔画大小'
+    const previewWrap = el('span', 'strokePreviewWrap')
+    const preview = el('i', 'strokePreview')
+    const updatePreview = (w) => {
+      const vis = clamp(w, 3, 22)
+      preview.style.width = px(vis)
+      preview.style.height = px(vis)
+      preview.style.background = data.color
+      preview.style.opacity = type === 'high' ? '0.62' : '1'
+      valLabel.textContent = w + ' px'
+    }
+    previewWrap.append(preview)
+    const range = el('input')
+    range.type = 'range'
+    range.min = String(minW)
+    range.max = String(maxW)
+    range.step = '1'
+    range.value = String(curW)
+    range.setAttribute('aria-label', '笔画大小')
+    const valLabel = el('span', 'strokeVal', curW + ' px')
+    let sliderSaved = false
+    range.oninput = () => {
+      const w = clamp(+range.value, minW, maxW)
+      updatePreview(w)
+      defaults(type).line = w
+      if (sel) {
+        if (!sliderSaved && !editing) {
+          checkpoint()
+          sliderSaved = true
+        }
+        sel.line = w
+        paint(sel)
+      }
+    }
+    range.onchange = () => {
+      sliderSaved = false
+      if (sel) {
+        changed()
+        positionFmt()
+      }
+    }
+    updatePreview(curW)
+    sliderWrap.append(previewWrap, range, valLabel)
+    fmt.append(sliderWrap)
   }
   if (sel) {
     if (editing) {
@@ -1528,18 +1731,16 @@ function format() {
     }
     if (type === 'note')
       fmt.append(
+        btn(FoldVertical, '折叠为编号', () => setFold(sel, 'pin')),
+        btn(AlignLeft, '只看首行', () => setFold(sel, 'brief')),
         btn(Scaling, '文本框尺寸', () => sizeDialog(sel), '尺寸'),
         btn(PenLine, '编辑笔记', () => edit(sel)),
-        btn(
-          FileText,
-          '复制 Markdown',
-          () => {
-            navigator.clipboard?.writeText(sel.text || '').then(
-              () => notify('已复制 Markdown', 1600),
-              () => notify('复制失败', 2000),
-            )
-          },
-        ),
+        btn(FileText, '复制 Markdown', () => {
+          navigator.clipboard?.writeText(sel.text || '').then(
+            () => notify('已复制 Markdown', 1600),
+            () => notify('复制失败', 2000),
+          )
+        }),
       )
     fmt.append(
       btn(BringToFront, '置于顶层', () => {
@@ -1555,6 +1756,7 @@ function format() {
   positionFmt()
 }
 function insertImage(src, w, h, width, pt, opts = {}) {
+  if (!noteMode) setNoteMode(true)
   finish()
   checkpoint()
   chooseTool('select')
@@ -1598,7 +1800,7 @@ $('#pick').onchange = (e) => {
   e.target.value = ''
 }
 window.addEventListener('paste', (e) => {
-  if (!doc || $('dialog[open]') || !$('#busy').hidden) return
+  if (!doc || $('dialog[open]') || !$('#busy').hidden || e.target.closest('.referencePane')) return
   const text = e.clipboardData.getData('text/plain')
   if (e.target.matches('textarea') && insideCode(e.target.value.slice(0, e.target.selectionStart))) return
   const formula = detectFormula(text)
@@ -1710,14 +1912,19 @@ const tools = [
   ['rect', Square, '矩形 (R)'],
   ['ellipse', Circle, '椭圆 (O)'],
   ['line', Minus, '直线 (L)'],
-  ['erase', Eraser, '擦除对象 (E)'],
+  ['erase', Eraser, '橡皮擦 (E) · 按住 Shift 只擦原文下划线'],
   ['clip', Scissors, '框选论文截图 (S)'],
 ]
 const shapeTools = tools.filter(([t]) => ['arrow', 'rect', 'ellipse', 'line'].includes(t))
 function chooseTool(t) {
+  if (!noteMode && t !== 'select' && t !== 'hand') t = 'select'
   finish()
   mode = t
   select(null)
+  if (t !== 'select') {
+    window.getSelection()?.removeAllRanges()
+    hideSelBar()
+  }
   panel.hidden = true
   for (let b of all('[data-mode]')) b.classList.toggle('active', b.dataset.mode === t)
   const shape = shapeTools.find(([type]) => type === t)
@@ -1728,9 +1935,198 @@ function chooseTool(t) {
   view.className = t
   cursor()
 }
+function svgCursor(svg, hx, hy, fallback = 'default') {
+  return (
+    'url("data:image/svg+xml;charset=utf-8,' +
+    encodeURIComponent(svg) +
+    '") ' +
+    hx +
+    ' ' +
+    hy +
+    ', ' +
+    fallback
+  )
+}
+function toolCursor(t) {
+  const isNight = document.documentElement.dataset.theme === 'night'
+  const ink = isNight ? '#e8f0f2' : '#1e353f'
+  const halo = isNight ? '#11181f' : '#ffffff'
+  const accent = isNight ? '#7de0cc' : '#086c65'
+  if (t === 'erase') {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26">' +
+      '<g transform="rotate(-38 13 13)">' +
+      '<rect x="6" y="7" width="14" height="12" rx="3" fill="' +
+      halo +
+      '" stroke="' +
+      halo +
+      '" stroke-width="3.2"/>' +
+      '<rect x="6" y="7" width="14" height="12" rx="3" fill="#ffffff" stroke="' +
+      ink +
+      '" stroke-width="1.5"/>' +
+      '<path d="M6 13h14v3a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3z" fill="#f3a6ad"/>' +
+      '<path d="M6 13h14" stroke="' +
+      ink +
+      '" stroke-width="1.2"/>' +
+      '</g></svg>'
+    return svgCursor(svg, 6, 20, 'cell')
+  }
+  if (t === 'ink') {
+    const c = defaults('ink').color || accent
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+      '<path d="M3 21l3.6-1 11.7-11.7a2.1 2.1 0 0 0-3-3L3.6 17 3 21z" fill="' +
+      halo +
+      '" stroke="' +
+      halo +
+      '" stroke-width="3.2" stroke-linejoin="round"/>' +
+      '<path d="M3 21l3.6-1 11.7-11.7a2.1 2.1 0 0 0-3-3L3.6 17 3 21z" fill="' +
+      halo +
+      '" stroke="' +
+      ink +
+      '" stroke-width="1.4" stroke-linejoin="round"/>' +
+      '<path d="M13.8 6.8l3.4 3.4" stroke="' +
+      ink +
+      '" stroke-width="1.3"/>' +
+      '<circle cx="4.5" cy="19.5" r="1.8" fill="' +
+      c +
+      '"/>' +
+      '</svg>'
+    return svgCursor(svg, 3, 21, 'crosshair')
+  }
+  if (t === 'high') {
+    const c = defaults('high').color || '#ffd342'
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+      '<path d="M4 18.5l2.5-5L15 5l4 4-8.5 8.5L4 18.5z" fill="' +
+      halo +
+      '" stroke="' +
+      halo +
+      '" stroke-width="3.4" stroke-linejoin="round"/>' +
+      '<path d="M6.5 13.5L15 5l4 4-8.5 8.5z" fill="#f7faf9" stroke="' +
+      ink +
+      '" stroke-width="1.4" stroke-linejoin="round"/>' +
+      '<path d="M3.2 19.6l3.3-6.1 4 4-5.2 2.9z" fill="' +
+      c +
+      '" stroke="' +
+      ink +
+      '" stroke-width="1.2" stroke-linejoin="round"/>' +
+      '<path d="M2.5 21h7" stroke="' +
+      c +
+      '" stroke-width="2.4" stroke-linecap="round"/>' +
+      '</svg>'
+    return svgCursor(svg, 3, 20, 'crosshair')
+  }
+  if (t === 'clip') {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+      '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" fill="none" stroke="' +
+      halo +
+      '" stroke-width="3.4" stroke-linecap="round"/>' +
+      '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4" fill="none" stroke="' +
+      accent +
+      '" stroke-width="1.7" stroke-linecap="round"/>' +
+      '<circle cx="12" cy="12" r="2.2" fill="' +
+      accent +
+      '" stroke="' +
+      halo +
+      '" stroke-width="1.2"/>' +
+      '</svg>'
+    return svgCursor(svg, 12, 12, 'crosshair')
+  }
+  if (['arrow', 'rect', 'ellipse', 'line'].includes(t)) {
+    const badge =
+      t === 'arrow'
+        ? '<path d="M13 19l5.5-5.5M14.5 13.5h4v4" fill="none" stroke="' +
+          accent +
+          '" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
+        : t === 'rect'
+          ? '<rect x="13" y="13" width="6.5" height="5.5" rx="1" fill="none" stroke="' +
+            accent +
+            '" stroke-width="1.6"/>'
+          : t === 'ellipse'
+            ? '<ellipse cx="16.2" cy="16" rx="3.5" ry="2.6" fill="none" stroke="' +
+              accent +
+              '" stroke-width="1.6"/>'
+            : '<path d="M13 19l6-6" fill="none" stroke="' +
+              accent +
+              '" stroke-width="1.7" stroke-linecap="round"/>'
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
+      '<path d="M9 3v4M9 11v4M3 9h4M11 9h4" stroke="' +
+      halo +
+      '" stroke-width="3.2" stroke-linecap="round"/>' +
+      '<path d="M9 3v4M9 11v4M3 9h4M11 9h4" stroke="' +
+      ink +
+      '" stroke-width="1.4" stroke-linecap="round"/>' +
+      '<circle cx="9" cy="9" r="1.6" fill="' +
+      accent +
+      '"/>' +
+      badge +
+      '</svg>'
+    return svgCursor(svg, 9, 9, 'crosshair')
+  }
+  return 'default'
+}
 function cursor() {
   view.style.cursor =
-    space || mode === 'hand' ? 'grab' : mode === 'select' ? 'default' : mode === 'note' ? 'text' : 'crosshair'
+    space || mode === 'hand'
+      ? 'grab'
+      : mode === 'select'
+        ? 'default'
+        : mode === 'note'
+          ? 'text'
+          : toolCursor(mode)
+}
+function hitErase(pt, underlineOnly) {
+  const pad = 4
+  const targets = nodes.filter(
+    (n) =>
+      n.type !== 'note' &&
+      n.type !== 'image' &&
+      (underlineOnly ? n.style === 'underline' : !n.locked && n.style !== 'underline') &&
+      pt.x >= n.x - pad &&
+      pt.x <= n.x + n.w + pad &&
+      pt.y >= n.y - pad &&
+      pt.y <= n.y + n.h + pad,
+  )
+  return targets.reverse().find((n) => {
+    if (!n.pts) return true
+    const path = elem(n)?.querySelector('path')
+    if (!path) return false
+    const p = new DOMPoint(pt.x - n.x, pt.y - n.y)
+    const w = path.getAttribute('stroke-width')
+    path.setAttribute('stroke-width', Math.max(16, (n.line || 2) + 8))
+    const ok = path.isPointInStroke(p)
+    path.setAttribute('stroke-width', w)
+    return ok
+  })
+}
+function eraseSweep(g, pt) {
+  const from = g.lastPt || pt
+  const dist = Math.hypot(pt.x - from.x, pt.y - from.y)
+  const steps = Math.max(1, Math.min(24, Math.ceil(dist / 8)))
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    const samplePt = { x: from.x + (pt.x - from.x) * t, y: from.y + (pt.y - from.y) * t }
+    let target
+    while ((target = hitErase(samplePt, g.underlineOnly))) {
+      if (!g.erased) {
+        checkpoint()
+        g.erased = true
+      }
+      nodes = nodes.filter((o) => o !== target)
+      if (g.underlineOnly) {
+        for (const note of nodes) {
+          if (note.linkedIds?.includes(target.id))
+            note.linkedIds = note.linkedIds.filter((id) => id !== target.id)
+        }
+      }
+      elem(target)?.remove()
+      if (target === sel) select(null)
+    }
+  }
+  g.lastPt = pt
 }
 function stroke(g, pt) {
   const pad = g.n.type === 'arrow' ? Math.ceil(10 + g.n.line * 2.2) : 16
@@ -1743,7 +2139,7 @@ function stroke(g, pt) {
   }
   let n = g.n,
     pts = g.pts
-  if (n.type === 'ink' || n.type === 'high') pts.push(pt)
+  if (n.type === 'ink' || (n.type === 'high' && n.style !== 'line')) pts.push(pt)
   else pts[1] = pt
   if (pts.length === 2) {
     g.l = g.r = g.pt.x
@@ -1772,7 +2168,7 @@ view.addEventListener('pointerdown', (e) => {
     Object.assign(g, { type: 'pan', tx, ty })
     view.style.cursor = 'grabbing'
   } else if (mode === 'select') {
-    if (!n) {
+    if (!n || n.locked) {
       select(null)
       if (e.target !== view) return
       Object.assign(g, { type: 'pan', tx, ty })
@@ -1789,19 +2185,8 @@ view.addEventListener('pointerdown', (e) => {
     newNote(pt)
     return
   } else if (mode === 'erase') {
-    const targets = nodes.filter((n) => pt.x >= n.x && pt.x <= n.x + n.w && pt.y >= n.y && pt.y <= n.y + n.h)
-    const target = targets.reverse().find((n) => {
-      if (!n.pts) return true
-      let path = elem(n).querySelector('path'),
-        p = new DOMPoint(pt.x - n.x, pt.y - n.y)
-      let w = path.getAttribute('stroke-width')
-      path.setAttribute('stroke-width', Math.max(12, n.line))
-      let ok = path.isPointInStroke(p)
-      path.setAttribute('stroke-width', w)
-      return ok
-    })
-    if (target) remove(target)
-    return
+    Object.assign(g, { type: 'erase', underlineOnly: e.shiftKey, erased: false, lastPt: pt })
+    eraseSweep(g, pt)
   } else if (mode === 'clip') {
     let p = pages[nearest(pt.y)]
     if (pt.x < 0 || pt.x > p.w || pt.y < p.y || pt.y > p.y + p.h) {
@@ -1830,16 +2215,26 @@ view.addEventListener('pointermove', (e) => {
     dy = e.clientY - g.my,
     pt = point(e.clientX, e.clientY)
   if (!g.moved && Math.hypot(dx, dy) < 2) return
+  if (g.type === 'erase') {
+    eraseSweep(g, pt)
+    g.moved = true
+    return
+  }
   if (g.type === 'pan') {
     tx = g.tx + dx
     ty = g.ty + dy
     position()
   }
   if (g.type === 'draw') {
-    if (e.shiftKey && !['ink', 'high'].includes(mode)) {
-      if (['rect', 'ellipse'].includes(mode)) pt.y = g.pt.y + Math.abs(pt.x - g.pt.x) * Math.sign(dy)
-      else if (Math.abs(dx) > Math.abs(dy)) pt.y = g.pt.y
-      else pt.x = g.pt.x
+    if (e.shiftKey && mode !== 'ink') {
+      if (mode === 'high' && g.n.style === 'line') {
+        if (Math.abs(dx) > Math.abs(dy)) pt.y = g.pt.y
+        else pt.x = g.pt.x
+      } else if (mode !== 'high') {
+        if (['rect', 'ellipse'].includes(mode)) pt.y = g.pt.y + Math.abs(pt.x - g.pt.x) * Math.sign(dy)
+        else if (Math.abs(dx) > Math.abs(dy)) pt.y = g.pt.y
+        else pt.x = g.pt.x
+      }
     }
     stroke(g, pt)
   }
@@ -1853,6 +2248,8 @@ view.addEventListener('pointermove', (e) => {
     if (g.type === 'move') {
       n.x = o.x + dx / z
       n.y = o.y + dy / z
+      if (n.type === 'note' && prefs.snap && !e.altKey) snapNote(n)
+      else guide.hidden = true
       place(elem(n), n)
     } else {
       if (n.type === 'note') {
@@ -1894,10 +2291,15 @@ async function release(e) {
   let g = gesture
   if (!g || g.pointer !== e.pointerId) return
   gesture = null
+  guide.hidden = true
   fmt.classList.remove('dragging')
   cursor()
   if (g.type === 'move' || g.type === 'resize') {
     if (!fmt.hidden && sel && !editing) positionFmt()
+  }
+  if (g.type === 'erase') {
+    if (g.erased) changed()
+    return
   }
   if (g.type === 'draw') {
     if (g.moved || mode === 'ink') {
@@ -1919,12 +2321,19 @@ async function release(e) {
     out.height = a.h * k
     out.getContext('2d').drawImage(c, -a.x * k, -(a.y - p.y) * k)
     busy()
-    insertImage(out.toDataURL(), out.width, out.height, Math.min(380, a.w), { x: p.w + 38, y: a.y }, { paperClip: true })
+    insertImage(
+      out.toDataURL(),
+      out.width,
+      out.height,
+      Math.min(380, a.w),
+      { x: p.w + 38, y: a.y },
+      { paperClip: true },
+    )
     if ((p.w + 160) * z + tx > view.clientWidth) {
       tx = view.clientWidth - (p.w + 440) * z
       position()
     }
-    notify('截图已放在页面右侧，双击可删除')
+    notify('截图已放在页面右侧')
   }
 }
 view.addEventListener('pointerup', release)
@@ -1935,11 +2344,7 @@ view.addEventListener('dblclick', (e) => {
   if (o) {
     let n = nid(o.id)
     if (n?.type === 'note') edit(n)
-    if (n?.type === 'image') {
-      remove(n)
-      notify('图片已删除，按 Ctrl + Z 恢复')
-    }
-  } else if (e.target === view) {
+  } else if (e.target === view && noteMode) {
     const pt = point(e.clientX, e.clientY)
     if (onBoard(pt)) newNote(pt)
     else notify('请在点阵范围内书写', 1600)
@@ -1951,7 +2356,8 @@ view.addEventListener(
     if (e.target.matches('textarea') && !e.ctrlKey && e.target.scrollHeight > e.target.clientHeight) return
     e.preventDefault()
     if (gesture) return
-    if (e.ctrlKey) zoom(z * Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY - view.offsetTop)
+    if (e.ctrlKey)
+      zoom(z * Math.exp(-e.deltaY * 0.002), e.clientX - view.offsetLeft, e.clientY - view.offsetTop)
     else {
       let m = e.deltaMode === 1 ? 20 : 1
       tx -= (e.shiftKey ? e.deltaY : e.deltaX) * m
@@ -1961,6 +2367,18 @@ view.addEventListener(
   },
   { passive: false },
 )
+function focusNode(n) {
+  if (!n || !doc) return
+  if (n.fold && n.fold !== 'full') {
+    n.fold = 'full'
+    paint(n)
+  }
+  if (!noteMode) setNoteMode(true)
+  tx = view.clientWidth / 2 - (n.x + n.w / 2) * z
+  ty = view.clientHeight / 2 - (n.y + (n.h || 80) / 2) * z
+  position()
+  select(n)
+}
 let hits = [],
   match = -1
 function markHits(p) {
@@ -1971,8 +2389,20 @@ function markHits(p) {
 function nextHit(d) {
   if (!hits.length) return
   match = (match + d + hits.length) % hits.length
-  jump(hits[match])
-  $('#matches').textContent = match + 1 + ' / ' + hits.length + ' 页'
+  const h = hits[match]
+  if (h.kind === 'note') focusNode(h.node)
+  else jump(h.page)
+  const noteCount = hits.filter((x) => x.kind === 'note').length
+  const pageCount = hits.length - noteCount
+  const tag = h.kind === 'note' ? '笔记' : '原文'
+  $('#matches').textContent =
+    match +
+    1 +
+    '/' +
+    hits.length +
+    ' · ' +
+    tag +
+    (noteCount ? ' (页' + pageCount + '/记' + noteCount + ')' : ' 页')
 }
 async function find() {
   let id = ++findId,
@@ -1983,6 +2413,7 @@ async function find() {
   pages.forEach(markHits)
   if (!q) return
   $('#matches').textContent = '查找中'
+  const qCompact = q.replace(/\s/g, '')
   for (let p of pages) {
     if (p.indexText === undefined)
       p.indexText = (await p.page.getTextContent()).items
@@ -1990,8 +2421,18 @@ async function find() {
         .join('')
         .toLowerCase()
     if (id !== findId) return
-    if (p.indexText.replace(/\s/g, '').includes(q.replace(/\s/g, ''))) hits.push(p.index)
+    if (p.indexText.replace(/\s/g, '').includes(qCompact)) hits.push({ kind: 'page', page: p.index })
   }
+  const matchedNotes = nodes
+    .filter(
+      (n) =>
+        n.type === 'note' &&
+        String(n.text || '')
+          .toLowerCase()
+          .includes(q),
+    )
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+  for (const n of matchedNotes) hits.push({ kind: 'note', node: n })
   if (hits.length) nextHit(1)
   else $('#matches').textContent = '没有结果'
 }
@@ -2008,11 +2449,79 @@ function closeSearch() {
   findId++
   pages.forEach(markHits)
 }
-async function outline() {
-  let a = $('#outline')
-  a.hidden = !a.hidden
-  if (a.hidden) return
-  a.replaceChildren(el('h3', '', '目录'))
+let outlineTab = 'pdf',
+  outlinePinned = false,
+  outlineOnlyTodo = false
+function setOutlinePinned(on) {
+  outlinePinned = on
+  $('#editor').classList.toggle('hasOutline', on && !$('#outline').hidden)
+  if (doc) position(false)
+}
+async function renderOutlineBody(body) {
+  body.replaceChildren()
+  if (outlineTab === 'notes') {
+    const filterRow = el('div', 'outlineFilter')
+    const allBtn = btn(
+      null,
+      '全部笔记',
+      () => {
+        outlineOnlyTodo = false
+        renderOutlineBody(body)
+      },
+      '全部',
+    )
+    allBtn.className = !outlineOnlyTodo ? 'active' : ''
+    const todoBtn = btn(
+      null,
+      '未完成待办',
+      () => {
+        outlineOnlyTodo = true
+        renderOutlineBody(body)
+      },
+      '待办 ☐',
+    )
+    todoBtn.className = outlineOnlyTodo ? 'active' : ''
+    filterRow.append(allBtn, todoBtn)
+    body.append(filterRow)
+    const noteList = nodes
+      .filter((n) => n.type === 'note' && String(n.text || '').trim())
+      .map((n) => ({
+        n,
+        p: nearest(n.y + (n.h || 60) / 2) + 1,
+        todos: (String(n.text).match(/^\s*(?:[-*+]|\d+\.)\s+\[ \]/gm) || []).length,
+      }))
+      .filter((x) => !outlineOnlyTodo || x.todos > 0)
+      .sort((a, b) => a.p - b.p || a.n.y - b.n.y || a.n.x - b.n.x)
+    if (!noteList.length) {
+      body.append(el('div', 'outlineEmpty', outlineOnlyTodo ? '暂无未完成待办' : '还没有页外笔记'))
+      return
+    }
+    for (const { n, p, todos } of noteList) {
+      const firstLine =
+        String(n.text)
+          .replace(/^#+\s*/gm, '')
+          .split('\n')
+          .map((l) => l.trim())
+          .find(Boolean) || '（空白便笺）'
+      const item = btn(null, firstLine, () => {
+        focusNode(n)
+        if (!outlinePinned) {
+          $('#outline').hidden = true
+          setOutlinePinned(false)
+        }
+      })
+      item.className = 'outlineNoteItem'
+      const dot = el('i', 'noteMiniDot')
+      if (n.bg && n.bg !== 'transparent') dot.style.background = n.bg
+      else dot.classList.add('clear')
+      const pgBadge = el('small', 'notePg', 'P' + p)
+      const label = el('span', 'noteSnippet', firstLine.slice(0, 32))
+      item.append(dot, label, todos ? el('small', 'noteTodo', '☐' + todos) : pgBadge)
+      if (todos) item.append(pgBadge)
+      body.append(item)
+    }
+    return
+  }
   let tree = await doc.getOutline()
   function visit(arr, depth = 0) {
     for (let t of arr) {
@@ -2023,37 +2532,366 @@ async function outline() {
           let dest = typeof t.dest === 'string' ? await doc.getDestination(t.dest) : t.dest
           if (dest) {
             jump(Number.isInteger(dest[0]) ? dest[0] : await doc.getPageIndex(dest[0]))
-            a.hidden = true
+            if (!outlinePinned) {
+              $('#outline').hidden = true
+              setOutlinePinned(false)
+            }
           }
         },
         t.title,
       )
       b.style.paddingLeft = px(10 + depth * 14)
-      a.append(b)
+      body.append(b)
       visit(t.items || [], depth + 1)
     }
   }
   if (tree?.length) visit(tree)
   else {
-    a.firstChild.textContent = '页码'
     for (let p of pages)
-      a.append(
+      body.append(
         btn(
           FileText,
           '跳转',
           () => {
             jump(p.index)
-            a.hidden = true
+            if (!outlinePinned) {
+              $('#outline').hidden = true
+              setOutlinePinned(false)
+            }
           },
           '第 ' + (p.index + 1) + ' 页',
         ),
       )
   }
 }
+let navBackStack = []
+const navBackBtn = el('button', 'navBackBtn')
+navBackBtn.id = 'navBack'
+navBackBtn.hidden = true
+navBackBtn.textContent = '← 返回刚才位置'
+navBackBtn.title = '返回跳转前位置 (Alt+Left)'
+navBackBtn.onclick = () => {
+  const prev = navBackStack.pop()
+  if (!prev) return
+  ;({ tx, ty, z } = prev)
+  position(false)
+  navBackBtn.hidden = !navBackStack.length
+}
+function pushNavBack() {
+  navBackStack.push({ tx, ty, z })
+  if (navBackStack.length > 20) navBackStack.shift()
+  if (!navBackBtn.isConnected) $('#editor').append(navBackBtn)
+  navBackBtn.hidden = false
+}
+async function gotoDest(dest) {
+  const d = typeof dest === 'string' ? await doc.getDestination(dest) : dest
+  if (!d) return
+  pushNavBack()
+  const idx = Number.isInteger(d[0]) ? d[0] : await doc.getPageIndex(d[0])
+  const p = pages[idx]
+  if (!p) return
+  if (d[1]?.name === 'XYZ' && typeof d[3] === 'number') {
+    const [, py] = p.vp.convertToViewportPoint(0, d[3])
+    ty = Math.max(24, view.clientHeight * 0.16) - (p.y + py) * z
+    position(true)
+  } else {
+    jump(idx)
+  }
+}
+function mountAnnots(p) {
+  const links = p.annots.filter((a) => a.subtype === 'Link' && (a.dest || a.url))
+  if (!links.length) return
+  const layer = el('div', 'annotLayer')
+  for (const a of links) {
+    const [x1, y1, x2, y2] = p.vp.convertToViewportRectangle(a.rect)
+    const elLink = el('button', 'annotLink')
+    elLink.type = 'button'
+    Object.assign(elLink.style, {
+      left: px(Math.min(x1, x2)),
+      top: px(Math.min(y1, y2)),
+      width: px(Math.abs(x2 - x1)),
+      height: px(Math.abs(y2 - y1)),
+    })
+    if (a.dest) {
+      elLink.title = '点击跳转到引用位置'
+      elLink.onclick = (e) => {
+        e.stopPropagation()
+        gotoDest(a.dest)
+      }
+    } else if (/^https?:|^mailto:/i.test(a.url)) {
+      elLink.title = '外部链接：' + a.url + '（点击复制）'
+      elLink.onclick = (e) => {
+        e.stopPropagation()
+        navigator.clipboard?.writeText(a.url).then(
+          () => notify('已复制链接：' + a.url, 2600),
+          () => notify(a.url, 3200),
+        )
+      }
+    } else continue
+    layer.append(elLink)
+  }
+  p.e.append(layer)
+}
+async function outline() {
+  let a = $('#outline')
+  a.hidden = !a.hidden
+  if (a.hidden) {
+    $('#editor').classList.remove('hasOutline')
+    if (doc) position(false)
+    return
+  }
+  $('#editor').classList.toggle('hasOutline', outlinePinned)
+  if (doc) position(false)
+  const noteCount = nodes.filter((n) => n.type === 'note' && String(n.text || '').trim()).length
+  const head = el('div', 'outlineHead')
+  const tabsRow = el('div', 'outlineTabs')
+  const body = el('div', 'outlineBody')
+  const pdfBtn = btn(
+    null,
+    '原文章节',
+    () => {
+      outlineTab = 'pdf'
+      pdfBtn.classList.add('active')
+      noteBtn.classList.remove('active')
+      renderOutlineBody(body)
+    },
+    '章节',
+  )
+  const noteBtn = btn(
+    null,
+    '页外笔记',
+    () => {
+      outlineTab = 'notes'
+      noteBtn.classList.add('active')
+      pdfBtn.classList.remove('active')
+      renderOutlineBody(body)
+    },
+    '笔记 ' + noteCount,
+  )
+  pdfBtn.className = outlineTab === 'pdf' ? 'active' : ''
+  noteBtn.className = outlineTab === 'notes' ? 'active' : ''
+  tabsRow.append(pdfBtn, noteBtn)
+  const pinBtn = btn(outlinePinned ? PinOff : Pin, outlinePinned ? '取消固定侧栏' : '固定在左侧', () => {
+    setOutlinePinned(!outlinePinned)
+    pinBtn.replaceChildren(icon(outlinePinned ? PinOff : Pin))
+    pinBtn.title = outlinePinned ? '取消固定侧栏' : '固定在左侧'
+    pinBtn.classList.toggle('active', outlinePinned)
+  })
+  pinBtn.classList.toggle('active', outlinePinned)
+  const closeBtn = btn(X, '关闭侧栏', () => {
+    a.hidden = true
+    $('#editor').classList.remove('hasOutline')
+    if (doc) position(false)
+  })
+  head.append(tabsRow, pinBtn, closeBtn)
+  a.replaceChildren(head, body)
+  await renderOutlineBody(body)
+}
 function hidePanels() {
   panel.hidden = true
-  $('#outline').hidden = true
+  if (!outlinePinned) {
+    $('#outline').hidden = true
+    $('#editor').classList.remove('hasOutline')
+  }
+  hideSelBar()
   closeSearch()
+}
+// PDF selection actions are independent of the freehand highlighter.
+const selBar = el('div', 'popup row')
+selBar.id = 'selBar'
+selBar.hidden = true
+let lastSelInfo = null
+function hideSelBar() {
+  selBar.hidden = true
+  lastSelInfo = null
+}
+function mergeSelectionRects(range) {
+  const raw = Array.from(range.getClientRects())
+    .filter((r) => r.width > 1 && r.height > 2)
+    .map((r) => {
+      const a = point(r.left, r.top),
+        b = point(r.right, r.bottom)
+      return { x: a.x, y: a.y, r: b.x, b: b.y, h: b.y - a.y }
+    })
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+  const lines = []
+  for (const box of raw) {
+    const prev = lines.at(-1)
+    if (
+      prev &&
+      Math.abs((prev.y + prev.b) / 2 - (box.y + box.b) / 2) < Math.max(prev.h, box.h) * 0.55 &&
+      box.x - prev.r < Math.max(prev.h, box.h) * 1.5
+    ) {
+      prev.x = Math.min(prev.x, box.x)
+      prev.r = Math.max(prev.r, box.r)
+      prev.y = Math.min(prev.y, box.y)
+      prev.b = Math.max(prev.b, box.b)
+      prev.h = prev.b - prev.y
+    } else lines.push({ ...box })
+  }
+  return lines
+}
+function addUnderlines(lines) {
+  const color = prefs.mark
+  const created = []
+  for (const line of lines) {
+    const thickness = clamp(line.h * 0.065, 0.8, 1.6)
+    const cy = line.b - line.h * 0.08
+    const pad = 4
+    const x1 = line.x,
+      x2 = line.r
+    const n = {
+      id: uid(),
+      type: 'high',
+      style: 'underline',
+      pattern: prefs.stroke,
+      locked: true,
+      color,
+      line: thickness,
+      x: x1 - pad,
+      y: cy - pad,
+      w: x2 - x1 + 2 * pad,
+      h: 2 * pad,
+      pts: [
+        [pad, pad],
+        [x2 - x1 + pad, pad],
+      ],
+    }
+    nodes.push(n)
+    paint(n)
+    created.push(n)
+  }
+  return created
+}
+function initSelBar() {
+  document.body.append(selBar)
+  const hlBtn = btn(
+    Underline,
+    '给选中文字加下划线',
+    () => {
+      if (!lastSelInfo) return
+      if (!noteMode) setNoteMode(true, false)
+      checkpoint()
+      addUnderlines(lastSelInfo.lines)
+      window.getSelection()?.removeAllRanges()
+      hideSelBar()
+      changed()
+      notify('已添加下划线', 1400)
+    },
+    '划线',
+  )
+  const excerptBtn = btn(
+    PenLine,
+    '摘录到页外并连线',
+    () => {
+      if (!lastSelInfo) return
+      if (!noteMode) setNoteMode(true, false)
+      const { lines } = lastSelInfo
+      const before = nodes.map(cloneNode)
+      const marks = addUnderlines(lines)
+      const first = lines[0],
+        last = lines.at(-1)
+      const minX = Math.min(...lines.map((l) => l.x))
+      const maxX = Math.max(...lines.map((l) => l.r))
+      const p = pages[nearest((first.y + last.b) / 2)]
+      const onLeft = p ? (minX + maxX) / 2 < p.w / 2 : false
+      const noteW = prefs.width
+      const noteX = onLeft ? -noteW - 34 : p ? p.w + 34 : maxX + 44
+      const n = {
+        id: uid(),
+        type: 'note',
+        x: noteX,
+        y: first.y,
+        w: noteW,
+        ...defaults('note'),
+        text: '',
+        excerpt: true,
+      }
+      within(n)
+      n.y = freeNoteY(n, nodes, area)
+      const anchorX = onLeft ? minX - 3 : maxX + 3
+      const noteEdgeX = onLeft ? n.x + n.w + 4 : n.x - 4
+      const link = {
+        ...arrow(anchorX, (first.y + first.b) / 2, noteEdgeX, n.y + 24),
+        color: marks[0].color,
+        line: 1.5,
+        curve: true,
+        dashed: prefs.link === 'dash',
+      }
+      n.linkedIds = [...marks.map((h) => h.id), link.id]
+      nodes.push(link, n)
+      paint(link)
+      const screenY = ty + n.y * z
+      if (screenY < 20 || screenY + 96 * z > view.clientHeight - 20) {
+        ty = Math.max(20, (view.clientHeight - 96 * z) / 2) - n.y * z
+        position(false)
+      }
+      if (onLeft && tx + n.x * z < 16) {
+        tx = 16 - n.x * z
+        position(false)
+      } else if (!onLeft && tx + (n.x + n.w) * z > view.clientWidth - 16) {
+        tx = view.clientWidth - 16 - (n.x + n.w) * z
+        position(false)
+      }
+      window.getSelection()?.removeAllRanges()
+      hideSelBar()
+      edit(n, true)
+      editSnapshot = before
+      changed()
+    },
+    '摘录',
+  )
+  const copyBtn = btn(
+    Copy,
+    '复制文字',
+    () => {
+      if (!lastSelInfo) return
+      navigator.clipboard?.writeText(lastSelInfo.text).then(
+        () => notify('已复制选中文字', 1400),
+        () => notify('复制失败', 2000),
+      )
+      hideSelBar()
+    },
+    '复制',
+  )
+  hlBtn.classList.add('noteOnlyAction')
+  excerptBtn.classList.add('noteOnlyAction')
+  selBar.append(hlBtn, excerptBtn, copyBtn)
+  selBar.onpointerdown = (e) => e.stopPropagation()
+  document.addEventListener('pointerup', (e) => {
+    if (!doc || mode !== 'select' || editing || space || e.target?.closest?.('#selBar,.referencePane')) return
+    setTimeout(() => {
+      const s = window.getSelection()
+      if (!s || s.isCollapsed || !s.rangeCount) {
+        hideSelBar()
+        return
+      }
+      const range = s.getRangeAt(0)
+      const node = range.commonAncestorContainer
+      const inLayer = (node.nodeType === 1 ? node : node.parentElement)?.closest('.textLayer')
+      if (!inLayer) {
+        hideSelBar()
+        return
+      }
+      const text = s.toString().trim()
+      if (!text) {
+        hideSelBar()
+        return
+      }
+      const lines = mergeSelectionRects(range)
+      if (!lines.length) return
+      hlBtn.hidden = !noteMode
+      excerptBtn.hidden = !noteMode
+      lastSelInfo = { text, lines }
+      const br = range.getBoundingClientRect()
+      selBar.hidden = false
+      const bw = selBar.offsetWidth || 190
+      const bh = selBar.offsetHeight || 36
+      const topSafe = view.offsetTop + 8
+      selBar.style.left = px(Math.round(clamp(br.left + br.width / 2 - bw / 2, 10, innerWidth - bw - 10)))
+      selBar.style.top = px(Math.round(br.top - bh - 10 >= topSafe ? br.top - bh - 10 : br.bottom + 10))
+    }, 20)
+  })
 }
 function popup(anchor, entries) {
   if (!panel.hidden) {
@@ -2090,6 +2928,8 @@ function menu(e) {
     [X, '关闭当前标签', () => scheduleTab({ close: true, key }), 'Ctrl W'],
     [Layers, '插入参考页', () => send('ref')],
     [Folder, '笔记存储目录', () => send('folder')],
+    [Columns2, '双视图', () => split.toggle.click(), 'Ctrl Shift D'],
+    [Settings2, '设置中心', openSettings, 'Ctrl ,'],
     [HelpCircle, '使用指南', help],
     [FileText, '试写示例', () => go('sample')],
     null,
@@ -2098,7 +2938,7 @@ function menu(e) {
 }
 function help() {
   dialog.innerHTML =
-    '<h2>在纸张之外写作</h2><p>双击空白处写便笺，双击已有便笺修改。Ctrl + Enter 完成编辑。支持 Markdown、$行内公式$ 和 $$独立公式$$。</p><p>用选择工具拖动对象，拖右下角缩放。按住空格拖动画布，Ctrl + 滚轮缩放。点击缩放百分比可总览画布或回到当前页。</p><p>用剪刀截取论文，或按 Win + Shift + S 后 Ctrl + V 贴图。从左上角菜单插入另一篇论文的静态参考页。</p><p>笔记按原文件路径保存在本机。请先导出再移动原文。Ctrl + Z 撤销，Ctrl + Y 重做，Del 删除所选对象。</p>'
+    '<h2>在纸张之外写作</h2><p>开启笔记模式后，双击空白处写便笺，双击已有便笺修改。Ctrl + Enter 完成编辑。支持 Markdown、$行内公式$ 和 $$独立公式$$。</p><p>用选择工具拖动对象，拖右下角缩放。按住空格拖动画布，Ctrl + 滚轮缩放。点击缩放百分比可总览画布或回到当前页。</p><p>用剪刀截取论文，或按 Win + Shift + S 后 Ctrl + V 贴图。从左上角菜单插入另一篇论文的静态参考页。</p><p>笔记按原文件路径保存在本机。请先导出再移动原文。Ctrl + Z 撤销，Ctrl + Y 重做，Del 删除所选对象。</p>'
   dialog
     .querySelector('p')
     .after(
@@ -2116,7 +2956,7 @@ function help() {
       el(
         'p',
         '',
-        '右下角的锁固定缩放比例。用选择工具双击图片即可删除，按 Ctrl + Z 恢复。箭头、矩形、椭圆和直线在顶部的图形菜单中。',
+        '右下角的锁固定缩放比例。选中图片后按 Delete 删除，按 Ctrl + Z 恢复。箭头、矩形、椭圆和直线在顶部的图形菜单中。',
       ),
     )
   dialog
@@ -2133,6 +2973,193 @@ function help() {
   dialog.append(b)
   dialog.showModal()
 }
+let split,
+  openSettings,
+  pendingRight = null
+let beforeSplit = null
+function savedView() {
+  if (!beforeSplit || locked) return { tx, ty, z, locked, noteMode }
+  const cy = view.clientHeight / 2
+  return { ...beforeSplit, ty: cy - ((cy - ty) * beforeSplit.z) / z, locked, noteMode }
+}
+function resizePrimary(dual) {
+  if (!doc) return
+  if (dual && $('#editor').classList.contains('hasOutline')) setOutlinePinned(false)
+  const p = pages[pg]
+  if (!p) return
+  if (!dual) {
+    const restored = savedView()
+    beforeSplit = null
+    ;({ tx, ty, z } = restored)
+    position(false)
+    return
+  }
+  if (!beforeSplit) beforeSplit = { tx, z }
+  const prev = z,
+    anchor = (view.clientHeight / 2 - ty) / prev
+  if (!locked) {
+    const space = noteMode ? Math.min(290, view.clientWidth * 0.35) : 0
+    z = clamp((view.clientWidth - 60) / (p.w + space), 0.18, 2.5)
+    ty = view.clientHeight / 2 - anchor * z
+    tx = (view.clientWidth - (p.w + space) * z) / 2
+  }
+  position(false)
+}
+function compare(id) {
+  if (!doc || !tabs.has(id)) return
+  const t = tabs.get(id)
+  pendingRight = null
+  if (t.lazy) {
+    pendingRight = id
+    send('openPath', { path: t.path })
+    return
+  }
+  scheduleTab({ right: true, key: id })
+}
+async function openRight(op) {
+  const t = tabs.get(op.key)
+  if (!t || !doc) return
+  if (t.lazy) {
+    if (!op.url) return
+    const state = op.state ? JSON.parse(op.state) : null
+    Object.assign(t, { url: op.url, lazy: false, view: state?.view, nodes: state?.nodes || [] })
+  }
+  await loadTab(t)
+  let index = 0
+  if (op.key === key) index = pg
+  else if (t.view) {
+    const y = -t.view.ty / t.view.z
+    index = Math.max(
+      0,
+      t.pages.findIndex((p) => p.y + p.h > y),
+    )
+  }
+  hidePanels()
+  split.show(t, index)
+  t.used = ++lastUse
+  trimCache()
+}
+function setFold(n, fold) {
+  if (!n || !nodes.includes(n)) return
+  finish()
+  checkpoint()
+  select(null)
+  n.fold = fold
+  paint(n)
+  changed()
+}
+function organizePage(action) {
+  finish()
+  select(null)
+  const page = pages[pg]
+  const list = nodes.filter((n) => n.type === 'note' && nearest(n.y + n.h / 2) === pg)
+  if (!list.length) return notify('当前页还没有便笺')
+  if (action === 'arrange') {
+    const exclude = new Set(list)
+    const positions = placements(
+      list,
+      page,
+      area,
+      nodes.filter((n) => n.type === 'image' || (n.type === 'note' && !exclude.has(n))),
+      prefs.gap,
+    )
+    if (!positions.length) return notify('页边空间不足，请缩小便笺后重试')
+    checkpoint()
+    for (const { n, x, y } of positions) {
+      n.x = x
+      n.y = y
+      place(elem(n), n)
+    }
+    if (!locked) {
+      const left = Math.min(0, ...list.map((n) => n.x))
+      const right = Math.max(page.w, ...list.map((n) => n.x + n.w))
+      z = clamp(
+        Math.min((view.clientWidth - 48) / (right - left), (view.clientHeight - 52) / page.h),
+        0.12,
+        2.25,
+      )
+      tx = (view.clientWidth - (right + left) * z) / 2
+      ty = 26 - page.y * z
+      position(false)
+    }
+    notify(
+      '已整理 ' +
+        positions.length +
+        ' 张便笺' +
+        (positions.length < list.length ? '，其余空间不足，保留原位' : '') +
+        ' · Ctrl+Z 撤销',
+    )
+  } else {
+    checkpoint()
+    for (const n of list) {
+      n.fold = action
+      paint(n)
+    }
+  }
+  changed()
+}
+const guide = el('div', 'snapGuide')
+function snapNote(n) {
+  const page = pages[nearest(n.y + n.h / 2)]
+  let best = 7 / z,
+    target = null,
+    edge = 0
+  const test = (x, right = false) => {
+    const d = Math.abs(n.x + (right ? n.w : 0) - x)
+    if (d < best) {
+      best = d
+      target = right ? x - n.w : x
+      edge = x
+    }
+  }
+  test(-26, true)
+  test(page.w + 26)
+  for (const other of nodes) {
+    if (other === n || other.type !== 'note' || Math.abs(other.y - n.y) > page.h) continue
+    test(other.x)
+    test(other.x + other.w, true)
+  }
+  guide.hidden = target == null
+  if (target != null) {
+    n.x = target
+    guide.style.left = px(tx + edge * z)
+  }
+}
+function setupDesk() {
+  const root = $('#editor')
+  guide.hidden = true
+  view.append(guide)
+  split = makeSplit({
+    el,
+    btn,
+    root,
+    tabs,
+    active: currentKey,
+    choose: compare,
+    resizeLeft: resizePrimary,
+    pdfjs,
+    notify,
+  })
+  const dock = el('div', 'deskDock')
+  dock.append(split.toggle, organizeTools({ btn, el, run: organizePage }))
+  root.append(dock)
+  openSettings = setupSettings({
+    el,
+    btn,
+    swatches: BG_PRESETS,
+    notify,
+    folder: (action) => (action === 'folder' ? send(action) : go(action)),
+    apply: () => {
+      Object.assign(preferences.note, { font: prefs.font, size: prefs.size, bg: prefs.bg })
+      if (split.key) split.divide(prefs.split)
+      if (doc) {
+        for (const p of visiblePages) p.scale = 0
+        position(false)
+      }
+    },
+  })
+}
+
 function init() {
   const controls = el('div', 'windowControls')
   const max = btn(Square, '最大化窗口', () => send('maximize'))
@@ -2216,7 +3243,10 @@ function init() {
   re.id = 'redo'
   let ex = btn(FileDown, '导出带笔记的 PDF (Ctrl+Shift+S)', exportDialog, '导出')
   ex.className = 'solid'
-  $('#tail').append(sep(), un, re, btn(Search, '搜索 (Ctrl+F)', search), ex)
+  const nm = btn(PenLine, '打开笔记模式（显示页外边框）', () => setNoteMode(!noteMode, true), '笔记模式')
+  nm.id = 'noteModeBtn'
+  nm.setAttribute('aria-pressed', 'false')
+  $('#tail').append(sep(), nm, un, re, btn(Search, '搜索 (Ctrl+F)', search), ex)
   $('#finder').append(
     btn(ChevronUp, '上个匹配页', () => nextHit(-1)),
     btn(ChevronDown, '下个匹配页', () => nextHit(1)),
@@ -2231,8 +3261,7 @@ function init() {
     if (e.key === 'Enter') nextHit(e.shiftKey ? -1 : 1)
   }
   document.addEventListener('pointerdown', (e) => {
-    if (!e.target.closest('#panel,[data-act=menu],#zoom,#shapes'))
-      panel.hidden = true
+    if (!e.target.closest('#panel,[data-act=menu],#zoom,#shapes')) panel.hidden = true
     if (editing && !e.target.closest('#fmt,#view,#blockEditor')) finish()
   })
   window.addEventListener('resize', () => {
@@ -2250,7 +3279,7 @@ function init() {
     if (pdfFiles.length && window.chrome?.webview?.postMessageWithAdditionalObjects) {
       window.chrome.webview.postMessageWithAdditionalObjects?.({ action: 'dropFiles' }, pdfFiles)
     }
-    if (imgFiles.length && doc) {
+    if (imgFiles.length && doc && !e.target.closest('.referencePane')) {
       const pt = point(e.clientX, e.clientY)
       imgFiles.forEach((f, idx) => pasteImage(f, { x: pt.x + idx * 24, y: pt.y + idx * 24 }))
     }
@@ -2258,6 +3287,7 @@ function init() {
   layout = workspace({
     tabs,
     active: currentKey,
+    compare,
     open: () => go('choose'),
     activate: (id) => {
       const t = tabs.get(id)
@@ -2271,12 +3301,25 @@ function init() {
     },
   })
   $('#file').append($('#status'))
+  setupDesk()
+  initSelBar()
   send('ready')
 }
 window.addEventListener('keydown', (e) => {
   if ($('dialog[open]') || !$('#busy').hidden || e.isComposing || e.defaultPrevented) return
   let key = e.key.toLowerCase(),
     ctrl = e.ctrlKey
+  if (ctrl && key === ',') {
+    e.preventDefault()
+    finish()
+    openSettings()
+    return
+  }
+  if (ctrl && e.shiftKey && key === 'd' && doc) {
+    e.preventDefault()
+    split.toggle.click()
+    return
+  }
   if (ctrl && ['o', 'n', 't'].includes(key)) {
     e.preventDefault()
     go('choose')
@@ -2293,9 +3336,15 @@ window.addEventListener('keydown', (e) => {
     cycleTab(e.shiftKey || key === 'pageup' ? -1 : 1)
     return
   }
+  if (e.altKey && key === 'arrowleft' && navBackStack.length) {
+    e.preventDefault()
+    navBackBtn.click()
+    return
+  }
   if (key === 'escape') {
     finish()
     hidePanels()
+    window.getSelection()?.removeAllRanges()
     chooseTool('select')
     view.focus()
     return
@@ -2315,6 +3364,7 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (e.target.closest('input,select,textarea')) return
+  if (!noteMode && (ctrl ? ['z', 'y', 'd'] : ['delete', 'backspace']).includes(key)) return
   let f = ctrl
     ? {
         z: () => (e.shiftKey ? restore(redo, undo) : restore(undo, redo)),
@@ -2352,7 +3402,11 @@ window.addEventListener('keydown', (e) => {
       e: 'erase',
       s: 'clip',
     }[key]
-    if (t) f = () => chooseTool(t)
+    if (t)
+      f = () => {
+        if (!noteMode && t !== 'select' && t !== 'hand') notify('请先开启笔记模式', 1400)
+        else chooseTool(t)
+      }
   }
   if (f && !gesture) {
     e.preventDefault()
@@ -2380,7 +3434,25 @@ function exportDialog() {
   let row = el('div', 'row'),
     run = (b) => {
       dialog.close()
-      flush(() => exportFile(b))
+      flush(() =>
+        exportFile(b, {
+          elem,
+          px,
+          el,
+          noteCss,
+          shape,
+          busy,
+          tick,
+          source,
+          nodes,
+          pages,
+          nearest,
+          raster,
+          send,
+          key,
+          error,
+        }),
+      )
     }
   let ok = btn(FileDown, '逐页扩展', () => run(false), '逐页扩展')
   ok.className = 'solid'
@@ -2409,145 +3481,5 @@ function exportDialog() {
   )
   dialog.append(row)
   dialog.showModal()
-}
-let mathCss
-async function snapshot(n, k) {
-  if (n.type === 'image') {
-    let img = new Image()
-    img.src = n.src
-    await img.decode()
-    return img
-  }
-  let content
-  if (n.type === 'note') {
-    const c = elem(n).firstChild.cloneNode(true)
-    c.style.fontFamily = n.font
-    c.style.fontSize = px(n.size)
-    c.style.color = n.color
-    c.style.width = px(n.w)
-    let css = noteCss
-    if (c.querySelector('.katex')) {
-      if (!mathCss) mathCss = await (await fetch('math.css')).text()
-      css += mathCss
-    }
-    let style = el('style', '', css)
-    c.prepend(style)
-    content =
-      '<foreignObject width="100%" height="100%">' +
-      new XMLSerializer().serializeToString(c) +
-      '</foreignObject>'
-  } else content = shape(n).innerHTML
-  let svg =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="' +
-    Math.ceil(n.w * k) +
-    '" height="' +
-    Math.ceil(n.h * k) +
-    '" viewBox="0 0 ' +
-    n.w +
-    ' ' +
-    n.h +
-    '" preserveAspectRatio="none">' +
-    content +
-    '</svg>'
-  let img = new Image()
-  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
-  await img.decode()
-  return img
-}
-async function overlay(pdf, group, box) {
-  const k = Math.min(2.75, Math.sqrt(16000000 / (box.w * box.h)), 12000 / Math.max(box.w, box.h))
-  const c = el('canvas')
-  c.width = Math.ceil(box.w * k)
-  c.height = Math.ceil(box.h * k)
-  const ctx = c.getContext('2d')
-  ctx.scale(c.width / box.w, c.height / box.h)
-  for (let n of group) {
-    let img = await snapshot(n, k)
-    ctx.drawImage(img, n.x - box.x, n.y - box.y, n.w, n.h)
-  }
-  const bytes = await (await new Promise((r) => c.toBlob(r))).arrayBuffer()
-  c.width = 1
-  c.height = 1
-  return pdf.embedPng(bytes)
-}
-function bounds(list, pad = 12) {
-  let x = Math.floor(Math.min(...list.map((n) => n.x))) - pad,
-    y = Math.floor(Math.min(...list.map((n) => n.y))) - pad
-  return {
-    x,
-    y,
-    w: Math.ceil(Math.max(...list.map((n) => n.x + n.w))) + pad - x,
-    h: Math.ceil(Math.max(...list.map((n) => n.y + n.h))) + pad - y,
-  }
-}
-async function exportFile(board) {
-  busy('准备导出…')
-  try {
-    await document.fonts.ready
-    await tick()
-    const pdf = board
-      ? await PDFDocument.create()
-      : await PDFDocument.load(source.slice(), { updateMetadata: false })
-    const group = pages.map(() => [])
-    for (let n of nodes) group[nearest(n.y + n.h / 2)].push(n)
-    if (board) {
-      let box = bounds([...pages, ...nodes]),
-        s = Math.min(1, 14000 / Math.max(box.w, box.h)),
-        out = pdf.addPage([box.w * s, box.h * s])
-      const draw = (image, n) =>
-        out.drawImage(image, {
-          x: (n.x - box.x) * s,
-          y: (box.y + box.h - n.y - n.h) * s,
-          width: n.w * s,
-          height: n.h * s,
-        })
-      for (let p of pages) {
-        busy('正在合成第 ' + (p.index + 1) + ' / ' + pages.length + ' 页…')
-        let c = await raster(p.page, 2)
-        draw(await pdf.embedJpg(c.toDataURL('image/jpeg', 0.95)), p)
-        c.width = 1
-      }
-      for (let n of nodes) {
-        let b = bounds([n], 1)
-        draw(await overlay(pdf, [n], b), b)
-      }
-    } else {
-      for (let p of pages) {
-        let marks = group[p.index]
-        if (!marks.length) continue
-        busy('正在扩展第 ' + (p.index + 1) + ' / ' + pages.length + ' 页…')
-        await tick()
-        let page = pdf.getPage(p.index),
-          b = bounds([p, ...marks], 18)
-        let { x, y, w, h } = b,
-          unit = p.page.userUnit || 1
-        if (Math.max(w, h) / unit > 14400)
-          throw Error('第 ' + (p.index + 1) + ' 页的笔记超出常规 PDF 尺寸，请移近页面或选择整幅画布。')
-        // Convert both corners plus the lower-left anchor to account for /Rotate and CropBox.
-        const pt = (a, t) => p.vp.convertToPdfPoint(a, t - p.y)
-        let [u, v] = pt(x, y),
-          [u2, v2] = pt(x + w, y + h),
-          [ax, ay] = pt(x, y + h)
-        let size = [Math.min(u, u2), Math.min(v, v2), Math.abs(u2 - u), Math.abs(v2 - v)]
-        page.setMediaBox(...size)
-        page.setCropBox(...size)
-        page.drawImage(await overlay(pdf, marks, b), {
-          x: ax,
-          y: ay,
-          width: w / unit,
-          height: h / unit,
-          rotate: degrees(p.vp.rotation),
-        })
-      }
-    }
-    busy('正在生成 PDF…')
-    const bytes = await pdf.save(),
-      reader = new FileReader()
-    reader.onload = () => send('export', { key, data: reader.result.split(',')[1] })
-    reader.onerror = () => error(new Error('文件编码失败'))
-    reader.readAsDataURL(new Blob([bytes]))
-  } catch (e) {
-    error(new Error('导出失败。' + e.message + ' 可尝试整幅画布模式。'))
-  }
 }
 init()

@@ -10,7 +10,7 @@ function sanitizeStem(name = '') {
 
 export function exportMarkdown({ name, pages = [], nodes = [], nearest }) {
   const stem = sanitizeStem(name)
-  const assetDir = stem + '.assets'
+  const assetDir = encodeURIComponent(stem).replace(/\(/g, '%28').replace(/\)/g, '%29') + '.assets'
   const byPage = new Map()
   for (const n of nodes) {
     const p = pages.length && typeof nearest === 'function' ? nearest(n.y + (n.h || 0) / 2) + 1 : 1
@@ -23,7 +23,10 @@ export function exportMarkdown({ name, pages = [], nodes = [], nearest }) {
   const pageNumbers = Array.from(byPage.keys()).sort((a, b) => a - b)
 
   for (const p of pageNumbers) {
-    const list = byPage.get(p).slice().sort((a, b) => a.y - b.y || a.x - b.x)
+    const list = byPage
+      .get(p)
+      .slice()
+      .sort((a, b) => a.y - b.y || a.x - b.x)
     const sectionLines = []
     let imgIndex = 0
     for (const n of list) {

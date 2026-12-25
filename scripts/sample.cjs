@@ -1,9 +1,10 @@
-const fs = require('fs'),
-  cp = require('child_process'),
-  es = require('esbuild')
+const fs = require('node:fs')
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib')
-async function demo() {
+module.exports = async function demo(output) {
   const d = await PDFDocument.create()
+  // Keep the sample and bundle cache key stable between identical builds.
+  d.setCreationDate(new Date(0))
+  d.setModificationDate(new Date(0))
   const roman = await d.embedFont(StandardFonts.TimesRoman),
     bold = await d.embedFont(StandardFonts.TimesRomanBold)
   const sans = await d.embedFont(StandardFonts.Helvetica),
@@ -83,75 +84,5 @@ async function demo() {
     line(47, 693, 513, 693)
     txt(47, 712, 'Illustrative example only. No experimental results are reported.', sans, 9)
   }
-  fs.writeFileSync('bin/ui/Margin.pdf', await d.save())
+  fs.writeFileSync(output, await d.save())
 }
-async function build() {
-  fs.mkdirSync('bin/ui', { recursive: true })
-  const copy = (src, to) => fs.cpSync(src, to, { recursive: true, force: true })
-  for (let name of ['index.html', 'style.css', 'workspace.css']) copy(name, 'bin/ui/' + name)
-  const pdf = 'node_modules/pdfjs-dist/'
-  for (let dir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) copy(pdf + dir, 'bin/ui/' + dir)
-  copy(pdf + 'build/pdf.worker.min.mjs', 'bin/ui/worker.js')
-  const licenses = 'bin/licenses/'
-  fs.mkdirSync(licenses, { recursive: true })
-  for (let name of [
-    'pdfjs-dist',
-    'pdf-lib',
-    'marked',
-    'katex',
-    'dompurify',
-    'lucide',
-    '@pdf-lib/standard-fonts',
-    '@pdf-lib/upng',
-    'pako',
-    'tslib',
-    'commander',
-  ]) {
-    let dir = 'node_modules/' + name
-    if (fs.existsSync(dir))
-      for (let f of fs.readdirSync(dir).filter((f) => /^(license|notice|copyright)/i.test(f)))
-        copy(dir + '/' + f, licenses + name.replace('/', '-') + '-' + f)
-  }
-  for (let name of ['LICENSE', 'NOTICE']) copy('sdk/' + name + '.txt', licenses + 'WebView2-' + name + '.txt')
-  await es.build({
-    entryPoints: ['app.js'],
-    bundle: true,
-    outfile: 'bin/ui/app.js',
-    format: 'esm',
-    target: 'chrome130',
-    minify: true,
-    legalComments: 'eof',
-  })
-  await es.build({
-    entryPoints: ['node_modules/katex/dist/katex.min.css'],
-    outfile: 'bin/ui/math.css',
-    bundle: true,
-    loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
-    minify: true,
-  })
-  await demo()
-  let libs = ['Core', 'WinForms'].map((s) => 'Microsoft.Web.WebView2.' + s + '.dll')
-  libs.forEach((f) => copy('sdk/lib/net462/' + f, 'bin/' + f))
-  copy('sdk/build/native/x64/WebView2Loader.dll', 'bin/WebView2Loader.dll')
-  const test = process.argv.includes('--test')
-  cp.execFileSync(
-    'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
-    [
-      '/nologo',
-      '/codepage:65001',
-      '/platform:x64',
-      '/target:winexe',
-      '/optimize+',
-      '/out:bin/' + (test ? 'Test' : 'Margin') + '.exe',
-      '/r:System.Web.Extensions.dll',
-      '/r:Microsoft.VisualBasic.dll',
-      '/win32manifest:app.manifest',
-      ...libs.map((f) => '/r:bin/' + f),
-      ...(test ? ['/define:TEST'] : []),
-      ...(fs.existsSync('margin.ico') ? ['/win32icon:margin.ico'] : []),
-      'Host.cs',
-    ],
-    { stdio: 'inherit' },
-  )
-}
-build()

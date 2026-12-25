@@ -13,9 +13,11 @@ fs.mkdirSync('tmp', { recursive: true })
     page.on('console', (msg) => {
       if (msg.type() !== 'debug') console.log(msg.type(), msg.text().slice(0, 320))
     })
-    page.on('pageerror', (e) => console.log('ERROR', e.message))
     const errors = []
-    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('pageerror', (e) => {
+      console.error(e.message)
+      errors.push(e.message)
+    })
     let state = null,
       outputs = 0
     await page.route('**/*', (r) => {
@@ -76,6 +78,32 @@ fs.mkdirSync('tmp', { recursive: true })
       await wait('#home .solid')
     }
     await start()
+    if (process.env.DESK_ONLY) {
+      await require('./check-desk.cjs')({
+        page,
+        click,
+        wait,
+        shot,
+        start,
+        exportPdf,
+        getState: () => JSON.parse(state),
+      })
+      assert.deepEqual(errors, [])
+      return
+    }
+    if (process.env.MODES_ONLY) {
+      await require('./check-modes.cjs')({
+        page,
+        click,
+        wait,
+        start,
+        exportPdf,
+        setState: (v) => (state = JSON.stringify(v)),
+        getState: () => JSON.parse(state),
+      })
+      assert.deepEqual(errors, [])
+      return
+    }
     if (process.env.RECENT_ONLY) {
       await require('./check-recent.cjs')({ page, shot, start })
       assert.deepEqual(errors, [])
@@ -94,25 +122,12 @@ fs.mkdirSync('tmp', { recursive: true })
     await shot('home')
     await click('[data-act=sample]')
     await wait('.sheet canvas')
+    if ((await page.getAttribute('#noteModeBtn', 'aria-pressed')) !== 'true') await click('#noteModeBtn')
+    await page.keyboard.press('Control+0')
     await wait('.katex')
     await page.waitForTimeout(400)
     await shot('reader')
     console.log('Reader', await page.locator('header').ariaSnapshot())
-    let png = await page.evaluate(async () => {
-      let svg = document.querySelector('.brand svg').outerHTML
-      let c = document.createElement('canvas')
-      c.width = 256
-      c.height = 256
-      let img = new Image()
-      img.src = 'data:image/svg+xml,' + encodeURIComponent(svg)
-      await img.decode()
-      c.getContext('2d').drawImage(img, 0, 0, 256, 256)
-      return c.toDataURL().split(',')[1]
-    })
-    let icon = Buffer.from(png, 'base64'),
-      head = Buffer.from([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0])
-    head.writeUInt32LE(icon.length, 14)
-    fs.writeFileSync('margin.ico', Buffer.concat([head, icon]))
     async function exportPdf(label) {
       await click('#tail .solid')
       await btn(label)
@@ -249,13 +264,14 @@ fs.mkdirSync('tmp', { recursive: true })
     }
     await wait('.image img')
     const noteCount = await page.locator('.obj.note').count()
-    await double('.image')
+    await click('.image')
+    await page.keyboard.press('Delete')
     assert.equal(await page.locator('.image').count(), 0)
     assert.equal(await page.locator('.obj.note').count(), noteCount)
     assert.equal(await page.locator('textarea').count(), 0)
     await page.keyboard.press('Control+z')
     await wait('.image img')
-    console.log('double click edit/delete + undo OK')
+    console.log('image delete + undo OK')
     await page.keyboard.press('Control+z')
     assert.equal(await page.locator('.image').count(), 0)
     await page.keyboard.press('Control+y')
@@ -270,6 +286,8 @@ fs.mkdirSync('tmp', { recursive: true })
     await page.keyboard.press('Control+o')
     await wait('.sheet .textLayer span')
     await page.waitForTimeout(500)
+    if ((await page.getAttribute('#noteModeBtn', 'aria-pressed')) !== 'true') await click('#noteModeBtn')
+    await page.keyboard.press('Control+0')
     await shot('paper')
     await page.mouse.dblclick(915, 366)
     await page.fill('textarea', '**跨域泛化**\n\n$$x^2+y^2$$')
@@ -316,6 +334,8 @@ fs.mkdirSync('tmp', { recursive: true })
     await start()
     await click('[data-act=sample]')
     await wait('.sheet canvas')
+    if ((await page.getAttribute('#noteModeBtn', 'aria-pressed')) !== 'true') await click('#noteModeBtn')
+    await page.keyboard.press('Control+0')
     await require('./check-commands.cjs')({ page, click, wait, shot, exportPdf })
     await start()
     await click('[data-act=sample]')

@@ -376,11 +376,53 @@ header .brand svg {
   text-align: right;
 }
 #view:not(.select) .textLayer,
+#view:not(.select) .annotLayer,
 #view:not(.select) .obj,
 #view:not(.select) .obj * {
   pointer-events: none;
 }
+.annotLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.annotLink {
+  position: absolute;
+  pointer-events: auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 3px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.annotLink:hover {
+  background: rgba(17, 149, 129, 0.14);
+  outline: 1px solid rgba(17, 149, 129, 0.45);
+}
+#navBack {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 6;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 16px #152b3422;
+  font-size: 13px;
+  font-weight: 500;
+}
+#navBack:hover {
+  background: var(--hover);
+}
 .textLayer {
+  /* PDF text boxes can overlap. Composite their selection just once per page. */
+  opacity: 0.2;
   position: absolute;
   inset: 0;
   overflow: clip;
@@ -397,20 +439,31 @@ header .brand svg {
   position: absolute;
   white-space: pre;
   cursor: text;
-  transform-origin: 0 0;
+  transform-origin: 0% 0%;
+  line-height: 1;
+  padding: 0;
+  margin: 0;
 }
 .textLayer .markedContent {
   display: contents;
 }
 .textLayer span:not(.markedContent) {
   font-size: calc(var(--text-scale-factor) * var(--font-height));
+  line-height: 1;
   transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
 }
 ::selection {
-  background: #60bfb955;
+  background: rgba(0, 120, 212, 0.22);
+}
+.textLayer ::selection {
+  background: var(--accent);
+  color: transparent;
+}
+.textLayer br::selection {
+  background: transparent;
 }
 .textLayer .hit {
-  background: #ffda5670;
+  background: #ffbd21;
 }
 .obj {
   cursor: move;
@@ -438,6 +491,10 @@ header .brand svg {
 }
 .obj.shape svg > * {
   pointer-events: visibleStroke;
+}
+.obj.shape.lockedHigh,
+.obj.shape.lockedHigh svg > * {
+  pointer-events: none !important;
 }
 .obj .grip {
   transform: scale(var(--handle-scale, 1));
@@ -630,6 +687,84 @@ body:has(.commands:popover-open) #fmt {
   padding: 0;
   cursor: pointer;
 }
+#fmt .highStyleToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--line) 42%, transparent);
+}
+#fmt .highStyleToggle button {
+  height: 24px;
+  min-width: 0;
+  padding: 0 7px;
+  gap: 4px;
+  font-size: 12px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+#fmt .highStyleToggle button.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px #132c3518;
+}
+#fmt .strokeSlider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+#fmt .strokePreviewWrap {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+#fmt .strokePreview {
+  display: block;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  transition: width 60ms ease, height 60ms ease;
+}
+#fmt .strokeSlider input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 92px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+#fmt .strokeSlider input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--line);
+}
+#fmt .strokeSlider input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 3px #12293338;
+}
+#fmt .strokeSlider input[type='range']:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+#fmt .strokeVal {
+  min-width: 36px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
 .dot {
   min-width: 22px;
   width: 22px;
@@ -698,7 +833,141 @@ input[type='color'] {
   left: 12px;
   bottom: 14px;
   width: 272px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+#editor.hasOutline #view {
+  left: 272px;
+}
+#editor.hasOutline #outline {
+  top: calc(var(--bar) + var(--tabs));
+  left: 0;
+  bottom: 0;
+  border-radius: 0;
+  border-left: 0;
+  border-top: 0;
+  border-bottom: 0;
+  box-shadow: none;
+}
+.outlineHead {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.outlineHead > button {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.outlineTabs {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--line) 42%, transparent);
+}
+.outlineTabs button {
+  flex: 1;
+  height: 26px;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 12px;
+  border-radius: 5px;
+  color: var(--muted);
+  justify-content: center;
+}
+.outlineTabs button.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px #132c3518;
+}
+.outlineBody {
+  flex: 1;
   overflow: auto;
+  padding: 6px;
+}
+.outlineFilter {
+  display: flex;
+  gap: 4px;
+  padding: 2px 4px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+#outline .outlineFilter button {
+  width: auto;
+  flex: 1;
+  height: 26px;
+  font-size: 12px;
+  justify-content: center;
+  padding: 0 6px;
+}
+.outlineEmpty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+#outline .outlineNoteItem {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  height: auto;
+  min-height: 32px;
+}
+.noteMiniDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  flex: none;
+}
+.noteMiniDot.clear {
+  background: transparent;
+  border-style: dashed;
+}
+.noteSnippet {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.notePg,
+.noteTodo {
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+}
+.noteTodo {
+  color: var(--accent);
+  font-weight: 600;
+}
+#selBar {
+  position: fixed;
+  z-index: 6;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 10px;
+}
+#selBar button {
+  height: 28px;
+  min-width: 0;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 12.5px;
+}
+#selBar button svg {
+  width: 15px;
+  height: 15px;
 }
 #outline h3 {
   margin: 10px;

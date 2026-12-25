@@ -1,4 +1,4 @@
-import { createElement, Plus, X, Tags, Pencil, Check, Sun, Moon, Leaf, Trash2 } from 'lucide'
+import { createElement, Columns2, Plus, X, Tags, Pencil, Check, Sun, Moon, Leaf, Trash2 } from 'lucide'
 
 const $ = (s) => document.querySelector(s)
 function make(tag, cls = '', label = '') {
@@ -32,7 +32,7 @@ const modes = [
   ['eye', '护眼', Leaf],
 ]
 const groupStore = 'margin.groups.v1'
-export function workspace({ tabs, active, activate, close, open, notify, onLayout }) {
+export function workspace({ tabs, active, activate, close, open, compare, notify, onLayout }) {
   let groups = [],
     links = {}
   const bar = make('div', 'tabbar')
@@ -223,6 +223,18 @@ export function workspace({ tabs, active, activate, close, open, notify, onLayou
       if (g) line.append(button(Pencil, '编辑分组 ' + g.label, () => editGroup(key, g)))
       popup.append(line)
     }
+    if (mouse)
+      popup.append(
+        button(
+          Columns2,
+          '在右侧打开',
+          () => {
+            popup.hidePopover()
+            compare(key)
+          },
+          '在右侧打开',
+        ),
+      )
     choice()
     groups.forEach(choice)
     const create = button(Plus, '新建分组', () => editGroup(key), '新建分组')

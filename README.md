@@ -1,38 +1,53 @@
-# 页外 Margin
+# PaperSide · 页外
 
-Windows x64 的离线 PDF 阅读和笔记程序。运行说明见 [使用说明](使用说明.txt)。
+在论文页边写笔记，把方法和实验并排看，最后连同笔记一起导出。
 
-## 接手开发
+[**下载 Windows x64 单文件版**](https://github.com/JiabinMint/PaperSide/releases/latest/download/PaperSide-win-x64.exe) · 本地阅读 · 无需账号 · 单文件运行
 
-从本目录执行构建命令，编译完成后运行 `bin\Margin.exe`。修改源码后需要重新构建。启动前请正常退出旧版窗口，避免 Windows 单实例机制将请求转到旧版。
+![在左侧写页边笔记，在右侧对照另一页](docs/reading.png)
 
-- `Host.cs` 负责 WinForms 窗口、WebView2 消息、本机文件和保存。用户数据在 `%LOCALAPPDATA%\MarginReader`，开发测试用下文的隔离程序。
-- `index.html`、`app.js`、`style.css` 负责启动页、PDF 阅读、标注和导出。最近打开记录存入 `recent.json`，置顶顺序独立存入 `pinned.json`，两者均按完整路径识别文件。
-- `workspace.js` 和 `workspace.css` 负责标签、分组、主题及窗口按钮样式。编辑器与斜杠命令在 `note-input.js` 和 `commands.js`。
-- `build.cjs` 用 esbuild 打包前端，并调用 Windows 的 C# 编译器。生成的 `bin/ui/app.js` 会在下次构建时覆盖，请修改根目录源码。
+## 下载与使用
+
+1. 打开 [Releases](https://github.com/JiabinMint/PaperSide/releases)，在发布附件中下载 `PaperSide-win-x64.exe`。
+2. 双击运行，按 `Ctrl + O` 选择 PDF。也可以把文件拖到 EXE 图标上。
+3. 点击「笔记模式」，在页边双击新建便笺。想先试用，可以打开首页的「试写示例」。
+
+适用于 64 位 Windows 10 / 11，需要 .NET Framework 4.8 和 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。无需安装 Node.js、Python 或单独下载 DLL。首次运行会在本机解压程序资源。
+
+## 读论文时
+
+| 操作 | 入口 |
+| --- | --- |
+| 同一篇论文对照不同页，或两篇论文并排 | `Ctrl + Shift + D`，右侧选择论文，左侧编辑 |
+| 按研究方向整理多份 PDF | 右键标签，创建彩色分组 |
+| 记公式和表格 | 在便笺中输入 `/gs`、`/bg`，输入 `/` 了解更多命令 |
+| 快速整理页边笔记 | 「整理便笺」可自动排版、折叠或展开，`Ctrl + Z` 撤销 |
+| 修改字号、阅读配色和划线样式 | `Ctrl + ,` 打开设置中心 |
+| 分享和打印 | 导出逐页扩展 PDF、整幅画布或 Markdown |
+
+[完整使用说明](使用说明.txt)
+
+## 数据与备份
+
+在「设置中心 → 数据 → 更改目录」选择专用文件夹，确认后立即生效。已有笔记和备份会复制过去，原文件保留。同名内容不一致时，可取消操作或先备份目标文件。点击「恢复默认目录」可切回。最近打开、索引和程序缓存仍由本机管理。
+
+原 PDF 保持不变。默认数据目录为 `%LOCALAPPDATA%\MarginReader`，包含笔记、会话和最近文件路径。笔记保存在本地，未加密。请同时备份原论文和当前笔记文件夹。导出的 PDF 保留折叠便笺全文，其中笔记已转为图像。
+
+程序资源和第三方许可位于 `Bundles\<版本标识>\`，退出后可清理旧资源。若 EXE 旁存在 `portable.flag` 或 `Data` 目录，阅读数据会保存在该目录下的 `Data` 中。分享时只发送 EXE。
 
 ## 本地构建
 
-在 Windows PowerShell 下使用 Node 22+ 和 .NET Framework 4.8。首次拉取依赖时执行
+在 Windows x64 上准备 Node.js 22 或 24、Windows PowerShell 和 .NET Framework 4.8。首次构建从 NuGet 获取固定版本的 WebView2 SDK 并检查 SHA-256。
 
 ```powershell
 npm.cmd ci --ignore-scripts
-curl.exe -fLsS https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg -o wv.zip
-Expand-Archive wv.zip -DestinationPath sdk
 npm.cmd run build
+npm.cmd test
+npm.cmd run test:native
+npm.cmd run release
 ```
 
-分发 bin 下的 Margin.exe、三个 DLL、ui 和 licenses 文件夹以及使用说明。不要分发测试版 Test.exe。程序运行时无需 Node 或 Python。
-
-## 验证
-
-- 在 PowerShell 中设置 `$env:RECENT_ONLY='1'` 后运行 `node check.cjs`，检查滑出按钮、置顶排序、取消、同名文件、移除和键盘操作。结束后用 `Remove-Item Env:RECENT_ONLY` 清除开关。测试本机读写可先执行 `node build.cjs --test`，再设置 `$env:MARGIN_RECENTTEST='1'` 并运行 `Start-Process .\bin\Test.exe -Wait -WindowStyle Hidden`，结果见 `tmp/native.log`。
-
-- 在 PowerShell 中设置 `$env:WORKSPACE_ONLY='1'` 后运行 `node check.cjs`，测试多标签、分组、配色、错误恢复和导出。Windows 单实例转发另用 `MARGIN_MULTITEST=1` 和 Test.exe 验证，启动两个进程并传入合计三份不同的 PDF，结果写入 tmp/native.log。
-
-- 便笺命令在 commands.js 集中定义。check.cjs 会调用 check-commands.cjs，逐条验证命令并检查勾选状态和代码块恢复。仅测试命令时可在 PowerShell 中设置 `$env:COMMANDS_ONLY='1'`。
-
-- 在安装了 Edge 的开发机上运行 `node check.cjs [本地测试论文.pdf]`。使用离线浏览器路由和模拟的系统对话框消息，截图放在 output/playwright，导出 PDF 放在 tmp。若 tmp 下有 rotated.pdf，还会测试旋转页面。首次运行先建好 tmp 目录。
-- 使用 `node build.cjs --test` 编译隔离测试程序，从项目根目录连续两次启动 bin/Test.exe。首轮写入示例笔记，次轮恢复并导出。数据在 tmp/sandbox，日志在 tmp/native.log。
-- Host.cs 管理窗口、文件选择、本机数据、同路径编辑锁和另存。app.js 以 PDF.js 的页面坐标存储笔记，视口缩放独立于内容，逐页导出用 PDF 逆变换恢复旋转与裁切偏移。
-- 可编辑状态和最近文件路径仅存放在当前 Windows 用户配置目录，未加密。分享时只需交付导出的 PDF。
+- 开发版位于 `bin/Margin.exe`。浏览器测试需要本机 Edge，覆盖多标签、便笺、双视图和导出等功能。原生测试使用独立临时目录。
+- 发布版位于 `dist/PaperSide-win-x64.exe`，校验值位于 `dist/SHA256SUMS.txt`。推送与 package.json 版本一致的标签（例如 v1.0.1）后，GitHub Actions 会构建、测试并发布这两个文件。也可以在 Actions 手动运行 Windows 构建，下载构建产物。
+- `src/` 包含阅读器界面和 `notes/` 笔记模块，`native/` 管理 Windows 窗口、资源加载与本机文件，`scripts/` 放构建工具，`tests/` 放自动化测试。
+- 请勿提交 `bin/`、`dist/`、`tmp/`、`sdk/`、`output/` 或用户数据。

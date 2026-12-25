@@ -29,124 +29,10 @@ class ReaderSession : WindowsFormsApplicationBase {
     }
 }
 
-class Reader : Form {
+partial class Reader : Form {
     const string Origin = "https://margin.local/";
     const string Documents = "https://document.margin.local/";
-#if TEST
-    static readonly bool resumeRecent = Environment.GetEnvironmentVariable("MARGIN_RECENTTEST")=="resume";
-    static readonly bool testRecent = resumeRecent || Environment.GetEnvironmentVariable("MARGIN_RECENTTEST")=="1";
-    readonly string root = Path.GetFullPath(testRecent?"tmp/recent-test":"tmp/sandbox");
-    void Report(string s) { File.AppendAllText("tmp/native.log",s+Environment.NewLine); }
-    static readonly bool testMax = Environment.GetEnvironmentVariable("MARGIN_MAXTEST")=="1";
-    bool FitsWorkspace(string step) {
-        Rectangle work=Screen.FromHandle(Handle).WorkingArea;
-        Rectangle client=RectangleToScreen(ClientRectangle);
-        Report(step+" "+WindowState+" client="+client+" work="+work);
-        return WindowState==FormWindowState.Maximized && client==work;
-    }
-    async System.Threading.Tasks.Task WaitRecent(string condition) {
-        for(int n=0;n<80;n++){
-            await System.Threading.Tasks.Task.Delay(100);
-            if(await view.CoreWebView2.ExecuteScriptAsync(condition)=="true")return;
-        }
-        throw new Exception("Recent test timed out: "+condition);
-    }
-    async void Smoke() {
-        try {
-            var w=view.CoreWebView2;
-            if(testRecent){
-                Environment.ExitCode=1;
-                string pinned="document.querySelector('.recentRow.pinned .recent')?.title.endsWith('first.pdf')";
-                await WaitRecent("document.querySelectorAll('.recentRow').length===2");
-                if(resumeRecent){
-                    await WaitRecent(pinned);
-                    if(History().Contains(Path.Combine(root,"first.pdf")))throw new Exception("Expected evicted history");
-                    Report("Restart after eviction PASS");
-                    await w.ExecuteScriptAsync("document.querySelector('.pinRecent').click()");
-                    await WaitRecent("!document.querySelector('.recentRow.pinned')");
-                    if(!History().First().EndsWith("first.pdf"))throw new Exception("Unpin failed");
-                }
-                await w.ExecuteScriptAsync("document.querySelector('.pinRecent').click()");
-                await WaitRecent(pinned);
-                if(!History(true).SequenceEqual(new[]{Path.Combine(root,"first.pdf")}))throw new Exception("Pin failed");
-                if(Environment.GetEnvironmentVariable("MARGIN_PIN_SEED")=="1"){
-                    for(int i=0;i<10;i++)Remember(Path.Combine(root,"offline-"+i+".pdf"));
-                    Remember(Path.Combine(root,"second.pdf"));
-                    Report("Pin saved PASS");
-                } else {
-                    await w.ExecuteScriptAsync("document.querySelector('.removeRecent').click()");
-                    await WaitRecent("document.querySelectorAll('.recentRow').length===1 && !document.querySelector('#home').hidden");
-                    if(History(true).Count!=0 || !History().SequenceEqual(new[]{Path.Combine(root,"second.pdf")}) || tabs.Count!=0)
-                        throw new Exception("Remove recent failed");
-                    Report("Remove pinned recent PASS");
-                }
-                Environment.ExitCode=0;
-                closing=true;Close();return;
-            }
-            if(Environment.GetEnvironmentVariable("MARGIN_MULTITEST")=="1"){
-                for(int step=0;step<80;step++){
-                    await System.Threading.Tasks.Task.Delay(200);
-                    if(await w.ExecuteScriptAsync("document.querySelectorAll('.paperTab').length===3 && !!document.querySelector('.sheet canvas') && document.querySelector('#busy').hidden")!="true")continue;
-                    Report("multiwindow test "+await w.ExecuteScriptAsync("Array.from(document.querySelectorAll('.paperName'),b=>b.textContent)"));
-                    await w.ExecuteScriptAsync("document.querySelector('.paperTab .paperName').click()");
-                    await System.Threading.Tasks.Task.Delay(400);
-                    Report("activated "+Text);
-                    Close();return;
-                }
-                Report("tabs timeout "+Text);
-                closing=true;Close();return;
-            }
-            for(int n=0;n<70;n++){
-                await System.Threading.Tasks.Task.Delay(200);
-                string state=await w.ExecuteScriptAsync("document.querySelector('.sheet canvas')?'ok':document.body.innerText.slice(-180)");
-                if(n%10==0)Report(state);
-                if(state!="\"ok\"")continue;
-                Report("rendered");
-                if(testMax){
-                    bool ok=FitsWorkspace("startup");
-                    for(int i=0;i<2;i++){
-                        await w.ExecuteScriptAsync("document.querySelector('#winMax').click()");
-                        await System.Threading.Tasks.Task.Delay(300);
-                        ok &= WindowState==FormWindowState.Normal;
-                        await w.ExecuteScriptAsync("document.querySelector('#winMax').click()");
-                        await System.Threading.Tasks.Task.Delay(300);
-                        ok &= FitsWorkspace("toggle");
-                    }
-                    string controls=await w.ExecuteScriptAsync("['#zoomLock','.modes'].every(s=>{const r=document.querySelector(s).getBoundingClientRect();return r.height>0&&r.bottom<=innerHeight&&r.right<=innerWidth})");
-                    Report("bottom controls "+controls);
-                    ok &= controls=="true";
-                    Report(ok?"Maximize PASS":"Maximize FAIL");
-                    Environment.ExitCode=ok?0:1;
-                    closing=true;Close();return;
-                }
-                await System.Threading.Tasks.Task.Delay(450);
-                using(var f=File.Create("tmp/native.png")) await w.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,f);
-                if(await w.ExecuteScriptAsync("document.querySelector('#items').textContent.includes('native-roundtrip')")=="true"){
-                    Report("restored");
-                    await w.ExecuteScriptAsync("document.querySelector('#tail .solid').click();document.querySelector('dialog .solid').click()");
-                    for(int step=0;step<60;step++){
-                        await System.Threading.Tasks.Task.Delay(180);
-                        if(exported)break;
-                    }
-                    Report(exported?"export OK":await w.ExecuteScriptAsync("document.body.innerText.slice(-120)"));
-                    await w.ExecuteScriptAsync("document.querySelector('.windowControls button:last-child').click()");return;
-                }
-                Report(await w.ExecuteScriptAsync(@"(()=>{
-                 let v=document.querySelector('#view');
-                 v.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,clientX:850,clientY:360}));
-                 let a=document.querySelector('textarea');a.value='native-roundtrip 测试';a.dispatchEvent(new Event('input'));
-                 window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true}));
-                 return a.value;
-                })()"));
-                await System.Threading.Tasks.Task.Delay(1300);
-                Report(File.Exists(note)?"saved":"no-save");
-                Close();return;
-            }
-        } catch(Exception ex){Report(ex.ToString());}
-        closing=true;Close();
-    }
-    bool exported;
-#else
+#if !TEST
     static string ResolveRoot() {
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
         string portableData = Path.Combine(baseDir, "Data");
@@ -188,8 +74,7 @@ class Reader : Form {
     string Pinned { get { return Path.Combine(root, "pinned.json"); } }
     string IndexFile { get { return Path.Combine(root, "index.json"); } }
     string SessionFile { get { return Path.Combine(root, "session.json"); } }
-    string Notes { get { return Path.Combine(root, "Notes"); } }
-    string Assets { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui"); } }
+    string Assets { get { return Path.Combine(Bundle.Folder,"ui"); } }
     // Keep the native resize frame and system menu, without a second title bar.
     protected override CreateParams CreateParams {
         get {
@@ -221,7 +106,8 @@ class Reader : Form {
         if(ready && !closing && !IsDisposed)
             Send(new {action="windowState",maximized=WindowState==FormWindowState.Maximized});
     }
-    [STAThread] static void Main(string[] args) {
+    internal static void Run(string[] args) {
+        CoreWebView2Environment.SetLoaderDllFolderPath(Bundle.Folder);
         Application.SetCompatibleTextRenderingDefault(false);
         new ReaderSession().Run(args.Where(p=>p.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase)).Select(Path.GetFullPath).ToArray());
     }
@@ -260,7 +146,7 @@ class Reader : Form {
     }
     async void Start(object sender, EventArgs evt) {
         try {
-            Directory.CreateDirectory(Notes);
+            LoadLocation();
             var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(root,"Runtime"));
             await view.EnsureCoreWebView2Async(env);
             var w = view.CoreWebView2;
@@ -514,6 +400,7 @@ class Reader : Form {
         string name=Path.GetFileName(path);
         if(reference) {Send(new {action="ref",url=Supply(path),name});return;}
         string key=KeyFor(path);
+        if(!Directory.Exists(Notes)) throw new IOException("笔记目录不可用，请检查设置 → 数据。");
         string n=Path.Combine(Notes,key+".json");
         if(tabs.ContainsKey(key)){Send(new {action="focusTab",key});return;}
         string migratedFrom=null;
@@ -564,7 +451,7 @@ class Reader : Form {
         string state = File.Exists(n) ? File.ReadAllText(n) : null;
         if(state!=null) json.DeserializeObject(state);
         FileStream next;
-        try {next=new FileStream(n+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);}
+        try {next=LockNote(n);}
         catch(IOException) {throw new IOException("这篇论文已在其他窗口编辑，请切换到对应窗口。");}
         string url=Supply(path);
         tabs.Add(key,new TabFile {Path=path,Note=n,Lease=next,Url=url,Size=cachedSize,Fingerprint=cachedFp});
@@ -589,6 +476,8 @@ class Reader : Form {
             switch(action) {
                 case "ready":
                     ready=true;
+                    ShowLocation();
+                    if (!Directory.Exists(Notes)) MessageBox.Show(this,"笔记目录不可用，请连接原磁盘，或在设置 → 数据中更改目录。\n"+Notes,"页外");
                     WindowInfo();
 #if TEST
                     Report("frame "+(PointToScreen(Point.Empty).Y-Top)+"px height gap "+(Height-ClientSize.Height)+"px");
@@ -637,7 +526,14 @@ class Reader : Form {
                     var tab=tabs[m["key"]];
                     current=tab.Path; note=tab.Note; Text=Path.GetFileName(current)+"   ·   页外";break;
                 case "release": Release(m["key"]);break;
-                case "folder": System.Diagnostics.Process.Start("explorer.exe","\""+Notes+"\""); break;
+                case "chooseNotes":
+                case "resetNotes":
+                    try { PickLocation(action=="resetNotes"); }
+                    catch(Exception ex) { ShowLocation("未切换目录。"+ex.Message); }
+                    break;
+                case "folder":
+                    if(!Directory.Exists(Notes)){ShowLocation("目录不可用，请检查磁盘连接。");break;}
+                    System.Diagnostics.Process.Start("explorer.exe","\""+Notes+"\""); break;
                 case "save":
                     if(!tabs.ContainsKey(m["key"]))throw new IOException("笔记与论文不匹配。");
                     var saveTab=tabs[m["key"]];
@@ -652,12 +548,15 @@ class Reader : Form {
                     string markdown=m.ContainsKey("markdown") ? (m["markdown"] ?? "") : "";
                     using(var d=new SaveFileDialog {Filter="Markdown 文档|*.md",FileName=mdName,OverwritePrompt=true}) {
                         if(d.ShowDialog(this)!=DialogResult.OK) {Send(new {action="cancel"});break;}
-                        Atomic(d.FileName,new UTF8Encoding(false).GetBytes(markdown),false);
                         if(m.ContainsKey("assets") && !string.IsNullOrEmpty(m["assets"])){
                             var items=json.Deserialize<List<ExportAsset>>(m["assets"]);
                             if(items!=null && items.Count>0){
                                 string dir=Path.GetDirectoryName(d.FileName);
-                                string assetDir=Path.Combine(dir,Path.GetFileNameWithoutExtension(d.FileName)+".assets");
+                                string stem=Path.GetFileNameWithoutExtension(d.FileName);
+                                string assetDir=Path.Combine(dir,stem+".assets");
+                                string oldDir=Uri.EscapeDataString(Path.GetFileNameWithoutExtension(mdName)).Replace("(","%28").Replace(")","%29");
+                                string newDir=Uri.EscapeDataString(stem).Replace("(","%28").Replace(")","%29");
+                                markdown=markdown.Replace("![图]("+oldDir+".assets/","![图]("+newDir+".assets/");
                                 bool created=false;
                                 char[] invalid=Path.GetInvalidFileNameChars();
                                 foreach(var item in items){
@@ -668,6 +567,7 @@ class Reader : Form {
                                 }
                             }
                         }
+                        Atomic(d.FileName,new UTF8Encoding(false).GetBytes(markdown),false);
                         Send(new {action="exported",path=d.FileName});
                     }
                     break;

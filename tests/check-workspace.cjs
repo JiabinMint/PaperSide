@@ -26,6 +26,8 @@ module.exports = async ({ page, click, wait, shot, start, exportPdf }) => {
   await addTab('test1', '01 · 领域泛化.pdf')
   await current('test1')
   await press('PageDown')
+  if ((await page.getAttribute('#noteModeBtn', 'aria-pressed')) !== 'true') await click('#noteModeBtn')
+  await page.keyboard.press('Control+0')
   await click('#zoomLock')
   await page.mouse.dblclick(900, 280)
   await page.fill('.obj textarea', '第一篇的笔记')
@@ -87,6 +89,8 @@ module.exports = async ({ page, click, wait, shot, start, exportPdf }) => {
   }
   await checkColors()
   await shot('group-colors')
+  if ((await page.getAttribute('#noteModeBtn', 'aria-pressed')) !== 'true') await click('#noteModeBtn')
+  await page.keyboard.press('Control+0')
   await page.mouse.dblclick(897, 196)
   await page.fill('.obj textarea', '### 阅读问题\n\n哪些因素影响了预测？\n\n$$s_2-s_1$$')
   await press('Control+Enter')
