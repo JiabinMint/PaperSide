@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PaperSide 页外 · 论文 PDF 阅读器 | Windows PDF Reader</title>
+    <meta
+      name="description"
+      content="在论文页边写笔记，双视图对照图表与实验，导出带批注的 PDF。PaperSide is an offline Windows PDF reader for research papers with linked margin notes, LaTeX and Markdown."
+    />
+    <meta property="og:image" content="https://jiabinmint.github.io/PaperSide/reading.png" />
+    <link rel="icon" href="paperside.svg" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: #183342;
+        background: #fff;
+        font:
+          16px/1.65 'Segoe UI',
+          'Microsoft YaHei',
+          sans-serif;
+      }
+      a {
+        color: #086c65;
+        text-underline-offset: 4px;
+      }
+      a:hover {
+        text-decoration-thickness: 2px;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        background: none;
+        border: 0;
+      }
+      :focus-visible {
+        outline: 3px solid #337aad;
+        outline-offset: 5px;
+      }
+      header,
+      main,
+      footer {
+        width: min(1320px, 91%);
+        margin: auto;
+      }
+      header,
+      footer,
+      .brand,
+      nav,
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+      }
+      header,
+      footer {
+        justify-content: space-between;
+        padding: 24px 0;
+      }
+      .brand {
+        font-weight: 700;
+        gap: 10px;
+        font-size: 22px;
+        letter-spacing: -0.6px;
+      }
+      header a,
+      footer a {
+        text-decoration: none;
+      }
+      header a:hover,
+      footer a:hover {
+        text-decoration: underline;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 32% 1fr;
+        align-items: center;
+        gap: 4%;
+        padding: clamp(38px, 8vh, 112px) 0;
+      }
+      h1 {
+        font:
+          700 clamp(38px, 4vw, 64px) / 1.23 Georgia,
+          'Songti SC',
+          SimSun,
+          serif;
+        letter-spacing: -0.04em;
+        margin: 0 0 24px;
+        text-wrap: balance;
+      }
+      p {
+        color: #47616c;
+        margin: 0 0 28px;
+        max-width: 34em;
+      }
+      .download {
+        display: inline-flex;
+        align-items: center;
+        gap: 14px;
+        padding: 13px 20px;
+        border-radius: 9px;
+        color: white;
+        background: #086c65;
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .download:hover {
+        background: #074f4b;
+      }
+      small {
+        display: block;
+        color: #526873;
+        font-size: 13px;
+        line-height: 1.7;
+        margin-top: 14px;
+      }
+      figure {
+        margin: 0;
+        min-width: 0;
+      }
+      .paper {
+        padding: clamp(10px, 2vw, 32px);
+        background:
+          radial-gradient(#bad9d4 0.85px, transparent 1px) 0 0/14px 14px,
+          #e7f4f1;
+        border-radius: 18px;
+      }
+      .paper img {
+        display: block;
+        width: 100%;
+        box-shadow: 0 7px 24px #1833421c;
+        border-radius: 7px;
+        aspect-ratio: 1320/870;
+        object-fit: contain;
+        background: white;
+      }
+      .tools {
+        justify-content: center;
+        gap: 24px;
+        margin-top: 12px;
+      }
+      .tools button {
+        color: #086c65;
+        font-weight: 600;
+        border-bottom: 2px solid #086c65;
+        padding: 6px 0;
+      }
+      footer {
+        border-top: 1px solid #d2e3df;
+        font-size: 14px;
+        flex-wrap: wrap;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+          gap: 32px;
+          padding: 30px 0;
+        }
+        h1 {
+          font-size: clamp(36px, 7vw, 50px);
+          margin-bottom: 15px;
+        }
+        p {
+          margin-bottom: 20px;
+        }
+        header {
+          padding: 18px 0;
+        }
+        nav {
+          gap: 14px;
+        }
+        footer {
+          gap: 10px;
+        }
+        header a {
+          font-size: 14px;
+        }
+        .brand {
+          font-size: 19px;
+        }
+        .brand img {
+          width: 32px;
+        }
+        .tools {
+          font-size: 14px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="paperside.svg" width="40" alt="" />PaperSide</div>
+      <nav>
+        <button id="lang" lang="en">English</button
+        ><a href="https://github.com/JiabinMint/PaperSide">GitHub ↗</a>
+      </nav>
+    </header>
+    <main>
+      <section>
+        <h1 data-en="Read beyond the margins.">把问题写在<br />论文页边。</h1>
+        <p
+          data-en="PaperSide is an offline PDF reader for Windows. Link a note to a passage, compare a figure with the results and export both pages and notes in one PDF."
+        >
+          页外是一款离线论文 PDF
+          阅读器。将便笺连到原文，读实验时把结构图留在右侧。组会前，把论文和笔记一起导出。
+        </p>
+        <a
+          class="download"
+          href="https://github.com/JiabinMint/PaperSide/releases/latest/download/PaperSide-win-x64.exe"
+          ><svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
+          ><span data-en="Download for Windows x64">下载 Windows x64 版</span></a
+        >
+        <small data-en="Windows 10 / 11 · Simplified Chinese interface"
+          >Windows 10 / 11 · 简体中文界面 · 单文件运行</small
+        >
+        <small
+          >.NET Framework 4.8 +
+          <a href="https://developer.microsoft.com/microsoft-edge/webview2/">WebView2</a></small
+        >
+      </section>
+      <figure>
+        <div class="paper"><img id="screen" src="reading.png" alt="左右对照阅读与页边便笺" /></div>
+        <figcaption class="tools">
+          <button id="play" aria-pressed="false">播放摘录与双视图演示</button
+          ><a
+            id="guide"
+            href="https://github.com/JiabinMint/PaperSide/blob/main/README.md"
+            data-en="Reading guide"
+            >使用指南</a
+          >
+        </figcaption>
+      </figure>
+    </main>
+    <footer>
+      <a href="https://github.com/JiabinMint/PaperSide/releases/latest" data-en="Releases &amp; checksums"
+        >版本与校验文件</a
+      ><a href="https://github.com/JiabinMint/PaperSide/issues" data-en="Report an issue">反馈问题</a
+      ><a href="https://github.com/JiabinMint/PaperSide/blob/main/LICENSE">MIT · JiabinMint</a>
+    </footer>
+    <script>
+      const get = (id) => document.getElementById(id)
+      let en = false,
+        playing = false
+      const copy = [...document.querySelectorAll('[data-en]')].map((el) => [el, el.innerHTML])
+      function update() {
+        get('play').textContent = playing
+          ? en
+            ? 'Stop demo'
+            : '停止演示'
+          : en
+            ? 'Watch the reading demo'
+            : '播放摘录与双视图演示'
+        get('play').setAttribute('aria-pressed', String(playing))
+        get('screen').alt = en
+          ? 'A linked margin note and two PDF pages side by side'
+          : '页边便笺与原文连线，左右对照阅读'
+      }
+      get('play').onclick = () => {
+        playing = !playing
+        get('screen').src = playing ? 'demo.gif' : 'reading.png'
+        update()
+      }
+      get('lang').onclick = () => {
+        en = !en
+        document.documentElement.lang = en ? 'en' : 'zh-CN'
+        get('lang').textContent = en ? '简体中文' : 'English'
+        get('lang').lang = en ? 'zh-CN' : 'en'
+        for (const [el, zh] of copy) el.innerHTML = en ? el.dataset.en : zh
+        get('guide').href =
+          'https://github.com/JiabinMint/PaperSide/blob/main/' + (en ? 'README.en.md' : 'README.md')
+        update()
+      }
+      if (navigator.language.toLowerCase().startsWith('en')) get('lang').click()
+    </script>
+  </body>
+</html>

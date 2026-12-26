@@ -10,6 +10,7 @@ module.exports = async function build(dir) {
   copy(pdf + 'build/pdf.worker.min.mjs', dir + '/ui/worker.js')
   const licenses = dir + '/licenses/'
   fs.mkdirSync(licenses, { recursive: true })
+  copy('LICENSE', licenses + 'PaperSide-MIT.txt')
   for (let name of [
     'pdfjs-dist',
     'pdf-lib',

@@ -1,10 +1,30 @@
-# PaperSide · 页外
+<p align="center"><img src="docs/paperside.svg" width="68" alt="PaperSide"></p>
 
-在论文页边写笔记，把方法和实验并排看，最后连同笔记一起导出。
+<h1 align="center">PaperSide · 页外</h1>
+<p align="center"><strong>阅读，不止于纸张之内。</strong></p>
+<p align="center">简体中文 · <a href="README.en.md">English</a></p>
 
-[**下载 Windows x64 单文件版**](https://github.com/JiabinMint/PaperSide/releases/latest/download/PaperSide-win-x64.exe) · 本地阅读 · 无需账号 · 单文件运行
+<p align="center">
+  <a href="https://github.com/JiabinMint/PaperSide/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/JiabinMint/PaperSide?color=086c65"></a>
+  <a href="https://github.com/JiabinMint/PaperSide/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/JiabinMint/PaperSide/total?color=086c65"></a>
+  <a href="https://github.com/JiabinMint/PaperSide/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/JiabinMint/PaperSide?style=flat&amp;color=086c65"></a>
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-086c65"></a>
+</p>
 
-![在左侧写页边笔记，在右侧对照另一页](docs/reading.png)
+**页外**是一款面向论文阅读的 Windows PDF 阅读器。选中一段原文，把问题写在页边。读到实验结果时，可以把前面的结构图留在右边，边看边记。
+
+**[下载 Windows x64 单文件版](https://github.com/JiabinMint/PaperSide/releases/latest/download/PaperSide-win-x64.exe)** · [版本与校验文件](https://github.com/JiabinMint/PaperSide/releases/latest) · [反馈问题](https://github.com/JiabinMint/PaperSide/issues)
+
+![选中论文原文，写下问题，拖动带连线的便笺，再打开双视图](docs/demo.gif)
+
+## 哪种阅读方式适合你？
+
+| 阅读场景 | 在页外怎么做 |
+| --- | --- |
+| 看完摘要，想记一句疑问 | 选中文字，点「摘录到页外并连线」。拖动便笺时连线会跟随 |
+| 推导公式，想对照符号定义 | 按 `Ctrl + Shift + D` 打开双视图，右侧单独翻页和缩放，左侧继续写 |
+| 准备组会，想分享带批注的论文 | 按 `Ctrl + Shift + S`，选择「逐页扩展」。导出时会展开折叠便笺 |
+| 想把笔记整理到个人知识库 | 导出 Markdown，并保留同名 `.assets` 图片目录 |
 
 ## 下载与使用
 
@@ -14,7 +34,7 @@
 
 适用于 64 位 Windows 10 / 11，需要 .NET Framework 4.8 和 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。无需安装 Node.js、Python 或单独下载 DLL。首次运行会在本机解压程序资源。
 
-## 读论文时
+## 常用操作
 
 在主阅读区双指滑动可平移页面，双指捏合可缩放。右下角锁定页面大小后仍可平移。
 
@@ -28,6 +48,8 @@
 | 分享和打印 | 导出逐页扩展 PDF、整幅画布或 Markdown |
 
 [完整使用说明](使用说明.txt)
+
+![双视图与页边笔记](docs/reading.png)
 
 ## 数据与备份
 
@@ -53,3 +75,7 @@ npm.cmd run release
 - 发布版位于 `dist/PaperSide-win-x64.exe`，校验值位于 `dist/SHA256SUMS.txt`。推送与 package.json 版本一致的标签（例如 v1.0.1）后，GitHub Actions 会构建、测试并发布这两个文件。也可以在 Actions 手动运行 Windows 构建，下载构建产物。
 - `src/` 包含阅读器界面和 `notes/` 笔记模块，`native/` 管理 Windows 窗口、资源加载与本机文件，`scripts/` 放构建工具，`tests/` 放自动化测试。
 - 请勿提交 `bin/`、`dist/`、`tmp/`、`sdk/`、`output/` 或用户数据。
+
+## 许可
+
+PaperSide 的原创代码采用 [MIT 许可证](LICENSE)。第三方组件保留各自的许可证。
