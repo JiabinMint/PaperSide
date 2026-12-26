@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Minus, Plus, X, Scan, Columns2, GripVertical } from 'lucide'
 import { prefs } from './settings.js'
+import { wheelScale } from './wheel.js'
 export function makeSplit({ el, btn, root, tabs, active, choose, resizeLeft, notify, pdfjs }) {
   const rail = el('section', 'referencePane'),
     handle = el('div', 'splitHandle'),
@@ -217,7 +218,7 @@ export function makeSplit({ el, btn, root, tabs, active, choose, resizeLeft, not
       if (!e.ctrlKey) return
       e.preventDefault()
       const rect = list.getBoundingClientRect()
-      resize(zoom * Math.exp(-e.deltaY * 0.002), e.clientY - rect.top, e.clientX - rect.left)
+      resize(zoom * wheelScale(e), e.clientY - rect.top, e.clientX - rect.left)
     },
     { passive: false },
   )

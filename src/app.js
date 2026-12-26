@@ -1,4 +1,5 @@
 import { prefs, setupSettings, fonts } from './settings.js'
+import { wheelScale } from './wheel.js'
 import { makeSplit } from './split.js'
 import { organizeTools, placements, foldFace } from './notes/organize.js'
 import { measureNote, freeNoteY } from './notes/layout.js'
@@ -446,10 +447,12 @@ function place(e, n) {
   e.style.top = px(n.y)
   if (n.type === 'note' && n.linkedIds?.length) syncExcerptLink(n)
 }
-function limitPan(offset, lo, hi, length) {
+function limitPan(offset, lo, hi, length, horizontal = false) {
   const min = length - hi * z - 14,
     max = 14 - lo * z
-  return min > max ? (min + max) / 2 : clamp(offset, min, max)
+  if (min <= max) return clamp(offset, min, max)
+  // Allow a narrow sheet to move within the visible margins.
+  return horizontal ? clamp(offset, max, min) : (min + max) / 2
 }
 function nearest(y) {
   let lo = 0,
@@ -473,7 +476,7 @@ function position(save = true) {
         top: 0,
         bottom: pages.at(-1).y + pages.at(-1).h,
       }
-  tx = limitPan(tx, panArea.left, panArea.right, view.clientWidth)
+  tx = limitPan(tx, panArea.left, panArea.right, view.clientWidth, true)
   ty = limitPan(ty, panArea.top, panArea.bottom, view.clientHeight)
   // All objects are in unscaled PDF viewport coordinates. Only the camera moves.
   world.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + z + ')'
@@ -2350,22 +2353,31 @@ view.addEventListener('dblclick', (e) => {
     else notify('请在点阵范围内书写', 1600)
   }
 })
+// A precision touchpad pinch arrives as Ctrl+wheel in Chromium. Never magnify the app chrome.
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (e.ctrlKey) e.preventDefault()
+  },
+  { passive: false, capture: true },
+)
 view.addEventListener(
   'wheel',
   (e) => {
     if (e.target.matches('textarea') && !e.ctrlKey && e.target.scrollHeight > e.target.clientHeight) return
     e.preventDefault()
     if (gesture) return
-    if (e.ctrlKey)
-      zoom(z * Math.exp(-e.deltaY * 0.002), e.clientX - view.offsetLeft, e.clientY - view.offsetTop)
-    else {
-      let m = e.deltaMode === 1 ? 20 : 1
-      tx -= (e.shiftKey ? e.deltaY : e.deltaX) * m
+    if (e.ctrlKey) {
+      const rect = view.getBoundingClientRect()
+      zoom(z * wheelScale(e), e.clientX - rect.left, e.clientY - rect.top)
+    } else {
+      const m = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? view.clientHeight : 1
+      tx -= (e.shiftKey ? e.deltaX || e.deltaY : e.deltaX) * m
       ty -= (e.shiftKey ? 0 : e.deltaY) * m
       position()
     }
   },
-  { passive: false },
+  { passive: false, capture: true },
 )
 function focusNode(n) {
   if (!n || !doc) return

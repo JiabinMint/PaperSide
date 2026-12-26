@@ -39,6 +39,34 @@ module.exports = async ({ page, click, wait, start, shot, exportPdf, getState })
   await press('Escape')
   await click('[data-act=sample]')
   await wait('.sheet canvas')
+  const camera = () =>
+    page.locator('#world').evaluate((el) => {
+      const m = new DOMMatrix(el.style.transform)
+      return [m.e, m.f, m.a]
+    })
+  const wheel = (deltaX, deltaY, ctrlKey = false) =>
+    page
+      .locator('#view')
+      .dispatchEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 620,
+        clientY: 390,
+        deltaX,
+        deltaY,
+        ctrlKey,
+      })
+  const before = await camera()
+  await wheel(32, 48)
+  const afterPan = await camera()
+  assert.ok(afterPan[0] < before[0] && afterPan[1] < before[1])
+  await wheel(0, -5, true)
+  const afterZoom = await camera()
+  assert.ok(afterZoom[2] > before[2])
+  await click('#zoomLock')
+  await wheel(0, 5, true)
+  assert.deepEqual(await camera(), afterZoom)
+  await click('#zoomLock')
   await click('#noteModeBtn')
   await press('Control+0')
   await pause()

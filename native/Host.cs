@@ -154,7 +154,8 @@ partial class Reader : Form {
             w.Settings.AreDevToolsEnabled = false;
             w.Settings.AreBrowserAcceleratorKeysEnabled = false;
             w.Settings.IsZoomControlEnabled = false;
-            w.Settings.IsPinchZoomEnabled = false;
+            // Let precision touchpads deliver pinch gestures; the reader cancels page zoom.
+            w.Settings.IsPinchZoomEnabled = true;
             w.Settings.IsSwipeNavigationEnabled = false;
             w.Settings.IsStatusBarEnabled = false;
             w.Settings.AreDefaultContextMenusEnabled = false;
