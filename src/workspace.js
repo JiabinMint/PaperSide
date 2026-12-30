@@ -1,4 +1,4 @@
-import { createElement, Columns2, Plus, X, Tags, Pencil, Check, Sun, Moon, Leaf, Trash2 } from 'lucide'
+import { createElement, AppWindow, Columns2, Plus, X, Tags, Pencil, Check, Sun, Moon, Leaf, Trash2 } from 'lucide'
 
 const $ = (s) => document.querySelector(s)
 function make(tag, cls = '', label = '') {
@@ -32,9 +32,22 @@ const modes = [
   ['eye', '护眼', Leaf],
 ]
 const groupStore = 'margin.groups.v1'
-export function workspace({ tabs, active, activate, close, open, compare, notify, onLayout }) {
+export function workspace({ tabs, active, activate, close, open, drag, move, compare, notify, onLayout }) {
   let groups = [],
     links = {}
+  let others = []
+  const banner = make('div', 'tabDropHint')
+  banner.hidden = true
+  document.body.append(banner)
+  function readers(list) {
+    const changed = !!list.length !== !!others.length
+    others = list
+    if (changed) draw()
+  }
+  function hint(text) {
+    banner.hidden = !text
+    banner.textContent = text
+  }
   const bar = make('div', 'tabbar')
   const strip = make('div', 'tabStrip')
   strip.setAttribute('role', 'tablist')
@@ -74,13 +87,21 @@ export function workspace({ tabs, active, activate, close, open, compare, notify
   }
   try {
     theme(localStorage.getItem('margin.theme'))
+    readGroups()
+  } catch {
+    theme('day')
+  }
+  window.addEventListener('storage', (e) => {
+    if (e.key !== groupStore) return
+    readGroups()
+    draw()
+  })
+  function readGroups() {
     const data = JSON.parse(localStorage.getItem(groupStore) || '{}')
     if (Array.isArray(data.groups) && data.links) {
       groups = data.groups.filter((g) => palette.some(([, color]) => color === g.color))
       links = data.links
     }
-  } catch {
-    theme('day')
   }
   function persist() {
     try {
@@ -235,6 +256,14 @@ export function workspace({ tabs, active, activate, close, open, compare, notify
           '在右侧打开',
         ),
       )
+    if (mouse) {
+      const addMove = (label, target) => popup.append(button(AppWindow, label, () => {
+        popup.hidePopover()
+        move(key, target)
+      }, label))
+      if (tabs.size > 1) addMove('移到新窗口', '')
+      for (const other of others) addMove('移到窗口 · ' + other.title, other.id)
+    }
     choice()
     groups.forEach(choice)
     const create = button(Plus, '新建分组', () => editGroup(key), '新建分组')
@@ -262,7 +291,7 @@ export function workspace({ tabs, active, activate, close, open, compare, notify
   function draw() {
     popup.hidePopover()
     const ids = order()
-    const expanded = ids.length > 1 || !!assigned(active())
+    const expanded = ids.length > 1 || others.length > 0 || !!assigned(active())
     const editorEl = $('#editor')
     const wasExpanded = editorEl.classList.contains('hasTabs')
     editorEl.classList.toggle('hasTabs', expanded)
@@ -286,8 +315,22 @@ export function workspace({ tabs, active, activate, close, open, compare, notify
       }
       last = g
       row.classList.toggle('current', id === active())
-      const title = button(null, tab.name, () => activate(id), tab.name.replace(/\.pdf$/i, ''))
-      title.title = (tab.path || tab.name) + ' · 右键设置分组'
+      const title = button(null, tab.name, null, tab.name.replace(/\.pdf$/i, ''))
+      title.title = (tab.path || tab.name) + ' · 拖出分窗，拖入其他窗口合并'
+      let dragged = false
+      title.onpointerdown = (e) => {
+        if (e.button !== 0) return
+        dragged = false
+        title.setPointerCapture(e.pointerId)
+        title.onpointermove = (p) => {
+          if (!(p.buttons & 1) || Math.hypot(p.clientX - e.clientX, p.clientY - e.clientY) < 7) return
+          dragged = true
+          title.onpointermove = null
+          drag(id)
+        }
+      }
+      title.onlostpointercapture = () => { title.onpointermove = null }
+      title.onclick = (e) => { if (!dragged || !e.detail) activate(id) }
       title.setAttribute('role', 'tab')
       title.setAttribute('aria-selected', String(id === active()))
       title.className = 'paperName'
@@ -308,5 +351,5 @@ export function workspace({ tabs, active, activate, close, open, compare, notify
     organize.classList.toggle('active', !!assigned(active()))
     if (wasExpanded !== expanded) onLayout?.()
   }
-  return { draw, order, hide: () => popup.hidePopover(), migrateGroup }
+  return { draw, readers, hint, order, hide: () => popup.hidePopover(), migrateGroup }
 }

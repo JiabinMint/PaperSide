@@ -33,6 +33,46 @@ partial class Reader {
         }
         throw new Exception("Recent test timed out: "+condition);
     }
+    async System.Threading.Tasks.Task CheckWindows() {
+        var w=view.CoreWebView2;
+        string original=current, id=KeyFor(current);
+        var lease=tabs[id].Lease;
+        string second=Path.Combine(root,"secondary.pdf");
+        File.Copy(original,second,true);
+        Open(second,false);
+        await WaitRecent("document.querySelectorAll('.paperTab').length===2 && document.querySelector('#busy').hidden");
+        string menu="document.querySelector('.paperTab').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));";
+        string detach=menu+"document.querySelector('.groupPopup button[title=移到新窗口]').click()";
+        File.Move(original,original+".hold");
+        try {
+            await w.ExecuteScriptAsync(detach);
+            await WaitRecent("document.querySelector('#toast').textContent.includes('保留原标签')");
+            if(tabs[id].Lease!=lease || windows.Count!=1)throw new Exception("lost original tab");
+        } finally { File.Move(original+".hold",original); }
+        var overPage=PointToScreen(new Point(260,310));
+        ghost=new TabGhost("sample.pdf","",1);
+        var preview=ghost;
+        TrackTabDrag(id,true,overPage,Handle,1,true);
+        if(!ghost.Visible || ghost.Bounds!=TabGhost.Placement(overPage) || ghost.Opacity>=1)
+            throw new Exception("missing window preview");
+        var moved=new Point(overPage.X+32,overPage.Y+50);
+        TrackTabDrag(id,true,moved,Handle,1,true);
+        if(ghost.Bounds!=TabGhost.Placement(moved))throw new Exception("preview did not follow");
+        if(hint!=this)throw new Exception("missing detach hint");
+        TrackTabDrag(id,true,moved,Handle,1,false);
+        if(!preview.IsDisposed || dropBounds!=TabGhost.Placement(moved))throw new Exception("preview release");
+        await WaitRecent("document.querySelectorAll('.paperTab').length===1 && document.querySelector('#busy').hidden");
+        var child=windows.Single(r=>r!=this);
+        await child.WaitRecent("document.querySelector('#items').textContent.includes('native-roundtrip') && document.querySelector('.paperName').offsetWidth>0");
+        if(child.tabs[id].Lease!=lease || tabs.ContainsKey(id))throw new Exception("bad lease transfer");
+        child.TrackTabDrag(id,false,overPage,Handle,1,true);
+        if(child.hint!=this)throw new Exception("missing merge hint");
+        child.TrackTabDrag(id,false,overPage,Handle,1,false);
+        await WaitRecent("document.querySelectorAll('.paperTab').length===2 && document.querySelector('#items').textContent.includes('native-roundtrip')");
+        for(int i=0;i<40 && windows.Count>1;i++)await System.Threading.Tasks.Task.Delay(100);
+        if(windows.Count!=1 || tabs[id].Lease!=lease || current!=original)throw new Exception("bad merge");
+        Report("window roundtrip OK");
+    }
     async void Smoke() {
         try {
             var w=view.CoreWebView2;
@@ -109,6 +149,7 @@ partial class Reader {
                         if(Notes!=Path.GetFullPath("tmp/自定义笔记"))throw new Exception("location not restored");
                         if(!ChangeLocation(DefaultNotes,false,c=>true) || !File.Exists(note)) throw new Exception("reset failed");
                         Report("location reset OK");
+                        await CheckWindows();
                     }
                     await w.ExecuteScriptAsync("document.querySelector('#tail .solid').click();document.querySelector('dialog .solid').click()");
                     for(int step=0;step<60;step++){
@@ -117,6 +158,12 @@ partial class Reader {
                     }
                     Report(exported?"export OK":await w.ExecuteScriptAsync("document.body.innerText.slice(-120)"));
                     await w.ExecuteScriptAsync("document.querySelector('.windowControls button:last-child').click()");return;
+                }
+                // Move only the isolated test bundle's sample, never a supplied PDF.
+                string fixture=Path.Combine(Assets,"Margin.pdf");
+                if(Environment.GetEnvironmentVariable("MARGIN_STORAGE")=="1" && current==fixture){
+                    File.Move(fixture,fixture+".moved");
+                    Report("sample removed while open");
                 }
                 Report(await w.ExecuteScriptAsync(@"(()=>{
                  let v=document.querySelector('#view');
@@ -144,7 +191,7 @@ partial class Reader {
                 }
                 Close();return;
             }
-        } catch(Exception ex){Report(ex.ToString());}
+        } catch(Exception ex){Report(ex.ToString());foreach(var r in windows.ToArray())if(r!=this){r.closing=true;r.Close();}}
         closing=true;Close();
     }
     bool exported;

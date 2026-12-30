@@ -31,6 +31,7 @@
 | Navigate on a touchpad | Pan with two fingers and pinch to zoom. The zoom lock still allows panning. |
 | Write an equation or table | Type `/gs` for LaTeX, `/bg` for a table or `/` for the command list. |
 | Organize notes | Use **整理便笺** to collapse, expand or arrange notes on the current page. Undo with `Ctrl + Z`. |
+| Split or merge windows | With multiple tabs open, drag one onto the page or outside the window to preview a new window. Drop it onto another PaperSide window to merge. |
 | Group papers by topic | Right-click a tab and choose a group color. |
 | Share notes | Press `Ctrl + Shift + S` to export an expanded PDF, a single canvas or Markdown with an assets folder. |
 

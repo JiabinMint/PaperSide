@@ -15,6 +15,7 @@ using Microsoft.VisualBasic.ApplicationServices;
 class ReaderSession : WindowsFormsApplicationBase {
     public ReaderSession() {
         IsSingleInstance = true;
+        ShutdownStyle = ShutdownMode.AfterAllFormsClose;
         EnableVisualStyles = true;
     }
     protected override void OnCreateMainForm() {
@@ -111,7 +112,8 @@ partial class Reader : Form {
         Application.SetCompatibleTextRenderingDefault(false);
         new ReaderSession().Run(args.Where(p=>p.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase)).Select(Path.GetFullPath).ToArray());
     }
-    public Reader(string[] paths) {
+    public Reader(string[] paths, bool detached=false) {
+        this.detached=detached;
         incoming.AddRange(paths);
         Text = "页外   ·   Margin";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -131,7 +133,7 @@ partial class Reader : Form {
             Atomic(Recent,Encoding.UTF8.GetBytes(json.Serialize(examples)),false);
             SavePaths(Pinned,new string[0]);
         }
-        else if(!testRecent && incoming.Count==0)incoming.Add(Path.Combine(Assets,"Margin.pdf"));
+        else if(!detached && !testRecent && incoming.Count==0)incoming.Add(Path.Combine(Assets,"Margin.pdf"));
 #endif
         BackColor = Color.FromArgb(243,246,247);
         Controls.Add(view);
@@ -142,7 +144,11 @@ partial class Reader : Form {
             e.Cancel = true;
             if(!waiting) {waiting=true; Send(new {action="closing"});}
         };
-        FormClosed += (s,e) => {foreach(var tab in tabs.Values)tab.Lease.Dispose();};
+        windows.Add(this);
+        FormClosed += (s,e) => {
+            WindowClosed();
+            foreach(var tab in tabs.Values)tab.Lease.Dispose();
+        };
     }
     async void Start(object sender, EventArgs evt) {
         try {
@@ -189,7 +195,7 @@ partial class Reader : Form {
             w.WebMessageReceived += Message;
             w.Navigate(Origin+"index.html");
 #if TEST
-            Smoke();
+            if(!detached) Smoke();
 #endif
         } catch(Exception ex) {
 #if TEST
@@ -357,11 +363,12 @@ partial class Reader : Form {
                 string match=valid.FirstOrDefault(p=>String.Equals(p,data.activePath,StringComparison.OrdinalIgnoreCase));
                 if(match!=null) activePath=match;
             }
+            sessionPaths=valid;
             var tabInfos=valid.Select(p=>new { key=KeyFor(p), name=Path.GetFileName(p), path=p }).ToArray();
             string activeKey=KeyFor(activePath);
             Send(new { action="restoreSession", tabs=tabInfos, activeKey=activeKey });
             try { Open(activePath,false); }
-            catch(Exception ex) { Send(new { action="openError", message=ex.Message }); }
+            catch(Exception ex) { Send(new { action="openError", key=activeKey, message=ex.Message }); }
         } catch {}
     }
     string Ask() {
@@ -394,13 +401,21 @@ partial class Reader : Form {
         files[url]=path;
         return url;
     }
-    void Open(string p,bool reference) {
+    void Open(string p,bool reference,bool stage=false) {
         if(string.IsNullOrEmpty(p)) return;
         string path=Path.GetFullPath(p);
         if(!File.Exists(path) || !path.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase)) throw new IOException("找不到这个 PDF 文件。");
         string name=Path.GetFileName(path);
         if(reference) {Send(new {action="ref",url=Supply(path),name});return;}
         string key=KeyFor(path);
+        var owner=windows.FirstOrDefault(r=>r!=this && r.tabs.ContainsKey(key));
+        if(owner!=null){
+            if(stage) throw new IOException("该论文已在其他窗口打开。");
+            if(owner.WindowState==FormWindowState.Minimized)owner.WindowState=FormWindowState.Normal;
+            owner.Activate();
+            owner.Send(new {action="focusTab",key});
+            return;
+        }
         if(!Directory.Exists(Notes)) throw new IOException("笔记目录不可用，请检查设置 → 数据。");
         string n=Path.Combine(Notes,key+".json");
         if(tabs.ContainsKey(key)){Send(new {action="focusTab",key});return;}
@@ -456,6 +471,7 @@ partial class Reader : Form {
         catch(IOException) {throw new IOException("这篇论文已在其他窗口编辑，请切换到对应窗口。");}
         string url=Supply(path);
         tabs.Add(key,new TabFile {Path=path,Note=n,Lease=next,Url=url,Size=cachedSize,Fingerprint=cachedFp});
+        if(stage)return;
         try { Remember(path); } catch {}
         try{
             if(migratedFrom!=null)
@@ -485,9 +501,14 @@ partial class Reader : Form {
 #endif
                     Send(new {action="history",recent=History(),pinned=History(true)});
 #if !TEST
-                    if(incoming.Count==0) RestoreSession();
+                    if(!detached && incoming.Count==0) RestoreSession();
 #endif
+                    UpdateWindows();
+                    if(arrival!=null) PrepareArrival();
                     ReceiveFiles(new string[0]); break;
+                case "dragTab": StartTabDrag(m["key"],m["multiple"]=="true",m["name"],m["preview"]);break;
+                case "moveTab": MoveTab(m);break;
+                case "rejectTab": if(arrival!=null && arrival.Key==m["key"]) CancelArrival();break;
                 case "choose": PickFiles(); break;
                 case "dropFiles":
                     if(e.AdditionalObjects!=null){
@@ -501,7 +522,11 @@ partial class Reader : Form {
                     }
                     break;
                 case "openPath":
-                    if(m.ContainsKey("path")) Open(m["path"],false);
+                    if(!string.IsNullOrEmpty(m["path"])) {
+                        string requested=Path.GetFullPath(m["path"]);
+                        try { Open(requested,false); }
+                        catch(Exception ex) { Send(new { action="openError", key=KeyFor(requested), message=ex.Message }); }
+                    }
                     break;
                 case "saveSession":
                     try {
@@ -510,8 +535,7 @@ partial class Reader : Form {
                             : new List<string>();
                         var cleanPaths=sPaths.Where(p=>!string.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                         string sActive=m.ContainsKey("activePath") ? m["activePath"] : "";
-                        var session=new SessionData { paths=cleanPaths, activePath=sActive };
-                        Atomic(SessionFile,new UTF8Encoding(false).GetBytes(json.Serialize(session)),false);
+                        SaveWindows(cleanPaths,sActive);
                     } catch {}
                     break;
                 case "minimize": WindowState=FormWindowState.Minimized;break;
@@ -524,11 +548,14 @@ partial class Reader : Form {
                 case "removeRecent": RemoveRecent(m["path"]); break;
                 case "sample": Open(Path.Combine(Assets,"Margin.pdf"),false); break;
                 case "activate":
+                    if(arrival!=null && arrival.Key==m["key"]) AcceptArrival();
                     var tab=tabs[m["key"]];
-                    current=tab.Path; note=tab.Note; Text=Path.GetFileName(current)+"   ·   页外";break;
+                    current=tab.Path; note=tab.Note; Text=Path.GetFileName(current)+"   ·   页外";
+                    if(windows.Count>1) UpdateWindows();break;
                 case "release": Release(m["key"]);break;
                 case "chooseNotes":
                 case "resetNotes":
+                    if(windows.Count>1){ShowLocation("请先合并或关闭其他窗口，再切换笔记目录。");break;}
                     try { PickLocation(action=="resetNotes"); }
                     catch(Exception ex) { ShowLocation("未切换目录。"+ex.Message); }
                     break;

@@ -35,6 +35,28 @@ module.exports = async ({ page, click, wait, shot, start, exportPdf }) => {
   await current('test2')
   assert.equal(await page.locator('.note').count(), 0)
   assert.equal(await page.getAttribute('#zoomLock', 'aria-pressed'), 'false')
+  await page.evaluate(() => {
+    const post = window.chrome.webview.postMessage
+    window.dragRequests = []
+    window.chrome.webview.postMessage = (m) => {
+      if (m.action === 'dragTab') window.dragRequests.push(m)
+      else post(m)
+    }
+  })
+  const title = await page.locator('[data-tab="test1"] .paperName').boundingBox()
+  await page.mouse.move(title.x + 15, title.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(title.x + 20, title.y + 10)
+  assert.equal(await page.evaluate(() => window.dragRequests.length), 0)
+  await page.mouse.move(title.x + 25, title.y + 180, { steps: 5 })
+  await page.mouse.up()
+  const requests = await page.evaluate(() => window.dragRequests)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].key, 'test1')
+  assert.equal(requests[0].multiple, 'true')
+  assert.match(requests[0].name, /领域泛化/)
+  assert.match(requests[0].preview, /^\/9j\//)
+  await current('test2')
   await createGroup('目标检测', '紫色')
   await goto('test1')
   assert.equal(await page.inputValue('#num'), '2')
@@ -124,6 +146,38 @@ module.exports = async ({ page, click, wait, shot, start, exportPdf }) => {
   await click('#groups')
   await click('.groupPopup button[title="不分组"]')
   assert.equal(await page.locator('.groupChip').count(), 0)
+  // Reproduce moving a zoomed paper from a wide screen to a narrow notes window.
+  const camera = () => page.evaluate(() => {
+    const v = document.querySelector('#view').getBoundingClientRect()
+    const sheet = document.querySelector('.sheet').getBoundingClientRect()
+    const scale = new DOMMatrix(document.querySelector('#world').style.transform).a
+    return { offset: sheet.x + sheet.width / 2 - v.x - v.width / 2, scale,
+      line: (v.y + v.height * 0.3 - sheet.y) / scale, width: sheet.width }
+  })
+  await page.evaluate(() => window.dispatchEvent(new MessageEvent('native', { data: {
+    action: 'receiveTab', key: 'moved', name: 'moved.pdf', url: 'Margin.pdf',
+    state: JSON.stringify({ nodes: [], view: { tx: 520, ty: -310, z: 1.6, viewportWidth: 2000,
+      viewportHeight: 1000, locked: false, noteMode: true } }),
+  } })))
+  await current('moved')
+  const wide = await camera()
+  assert.ok(Math.abs(wide.offset) < 1 && Math.abs(wide.line - 381.25) < 1, JSON.stringify(wide))
+  const resize = async (width, height) => {
+    await page.setViewportSize({ width, height })
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const c = await camera()
+    assert.ok(Math.abs(c.offset) < 1 && Math.abs(c.line - wide.line) < 1, JSON.stringify(c))
+    return c
+  }
+  const small = await resize(840, 640)
+  assert.ok(small.width <= 802 && small.scale < wide.scale)
+  assert.equal((await resize(1320, 870)).scale, wide.scale)
+  await click('#zoomLock')
+  assert.equal((await resize(840, 640)).scale, wide.scale)
+  await resize(1320, 870)
+  await press('Control+w')
+  await current('test2')
+  console.log('Reader centering, reading line, zoom recovery and lock OK')
   await addTab('broken', '损坏的文档.pdf', 'style.css')
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('损坏的文档'))
   await current('test2')

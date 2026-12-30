@@ -433,6 +433,7 @@ header #filename {
 }
 .paperName span,
 .groupChip span,
+.groupPopup > button span,
 .groupLine span,
 .groupTitle {
   display: block;
@@ -776,4 +777,22 @@ header :is(button, input, select),
   .hasTabs header #file {
     min-width: 0;
   }
+}
+
+.paperTab .paperName { touch-action: none; user-select: none; cursor: grab; }
+.paperName:active { cursor: grabbing; }
+.tabDropHint {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  top: calc(var(--bar) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #116c64;
+  color: white;
+  border: 1px solid #ffffff40;
+  padding: 9px 19px;
+  border-radius: 22px;
+  box-shadow: 0 5px 18px #06242133;
+  font: 500 13px "Microsoft YaHei UI", sans-serif;
 }

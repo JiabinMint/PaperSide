@@ -276,6 +276,23 @@ function go(action, args = {}) {
 }
 window.chrome.webview.addEventListener('message', async ({ data: m }) => {
   switch (m.action) {
+    case 'readers':
+      layout.readers(m.others)
+      break
+    case 'dropHint':
+      layout.hint(m.text)
+      break
+    case 'moveRequest':
+      scheduleTab({ move: true, key: m.key, target: m.target, drop: m.drop })
+      break
+    case 'moveResult':
+      finishMove?.(m)
+      break
+    case 'receiveTab':
+      if (switching || pending || !$('#busy').hidden || $('dialog[open]') || tabs.has(m.key))
+        send('rejectTab', {key: m.key})
+      else scheduleTab(m)
+      break
     case 'noteLocation':
       openSettings.location(m)
       break
@@ -330,7 +347,8 @@ window.chrome.webview.addEventListener('message', async ({ data: m }) => {
       scheduleTab(m)
       break
     case 'openError':
-      pendingRight = null
+      if (pendingRight === m.key) pendingRight = null
+      if (!doc && tabs.get(m.key)?.lazy) scheduleTab({ close: true, key: m.key })
       notify(m.message, 6500)
       break
     case 'ref':
@@ -375,6 +393,8 @@ window.chrome.webview.addEventListener('message', async ({ data: m }) => {
       if (m.op === 'save') {
         openSettings.storageError('保存失败，目录未切换。' + m.message)
         switching = false
+        for (const op of queue)
+          if (op.action === 'receiveTab') send('rejectTab', { key: op.key })
         queue = []
         dirty = true
         pending = null
@@ -524,6 +544,7 @@ function zoom(v, x = view.clientWidth / 2, y = view.clientHeight / 2) {
   tx = x - ((x - tx) * s) / z
   ty = y - ((y - ty) * s) / z
   z = s
+  preferredZoom = null
   position()
 }
 function setNoteMode(on, adjust = false) {
@@ -550,6 +571,7 @@ function jump(index, fit = false, save = true) {
   if (!p) return
   const fitPad = noteMode ? 314 : 0
   const txPad = noteMode ? 290 : 0
+  if (fit) preferredZoom = null
   if (fit === 'actual') z = 1
   else if (fit === 'width') z = clamp((view.clientWidth - 80) / p.w, 0.15, 5)
   else if (fit === 'read') z = clamp((view.clientWidth - 86) / (p.w + fitPad), 0.8, 1.9)
@@ -567,13 +589,16 @@ function overview() {
     y = area.top,
     w = area.right - x,
     h = area.bottom - y
+  preferredZoom = null
   z = Math.min((view.clientWidth - 70) / w, (view.clientHeight - 56) / h, 2)
   tx = (view.clientWidth - w * z) / 2 - x * z
   ty = (view.clientHeight - h * z) / 2 - y * z
   position()
 }
 async function getDoc(url) {
-  let bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('原文件已移动、删除或暂时无法读取。')
+  const bytes = new Uint8Array(await response.arrayBuffer())
   const base = new URL('.', location.href).href
   const task = pdfjs.getDocument({
     data: bytes.slice(),
@@ -596,6 +621,24 @@ let layout,
   lastUse = 0
 
 // Route picker batches, Explorer launches and tab clicks through a single save barrier.
+let finishMove
+async function moveTab(id, target, drop = '') {
+  const t = tabs.get(id)
+  if (!t || (!target && tabs.size < 2)) return
+  busy('正在移动论文…')
+  const state = t.lazy ? '' : JSON.stringify({
+    version: 1, name: t.name, nodes: id === key ? nodes : t.nodes,
+    view: id === key ? savedView() : t.view,
+  })
+  const result = await new Promise((resolve) => {
+    finishMove = resolve
+    send('moveTab', { key: id, target, drop, path: t.path, state })
+  })
+  finishMove = null
+  if (!result.ok) return notify(result.message, 5000)
+  closeTab(id, true)
+  if (!tabs.size && !queue.length) send('close')
+}
 function scheduleTab(op) {
   queue.push(op)
   drain()
@@ -611,12 +654,15 @@ function drain() {
   finish()
   busy('正在切换论文…')
   flush(async () => {
+    const op = queue.shift()
     try {
-      const op = queue.shift()
-      if (op.right) await openRight(op)
-      else if (op.close) await closeTab(op.key)
+      if (op.move) await moveTab(op.key, op.target, op.drop)
+      else if (op.right) await openRight(op)
+      else if (op.close) closeTab(op.key)
       else if (op.key !== key || !doc) await switchTab(op)
     } catch (e) {
+      if (op.action === 'receiveTab') send('rejectTab', { key: op.key })
+      else if (!doc && !op.close && !op.move && tabs.has(op.key)) closeTab(op.key)
       error(e)
     } finally {
       busy()
@@ -625,9 +671,24 @@ function drain() {
     }
   })
 }
-function park() {
+function pagePreview() {
+  const source = pages[pg]?.e.querySelector('canvas')
+  if (!source?.width || !source.height) return ''
+  try {
+    const preview = el('canvas')
+    const factor = Math.min(1, 560 / source.width, 760 / source.height)
+    preview.width = Math.max(1, Math.round(source.width * factor))
+    preview.height = Math.max(1, Math.round(source.height * factor))
+    preview.getContext('2d').drawImage(source, 0, 0, preview.width, preview.height)
+    return preview.toDataURL('image/jpeg', 0.76).split(',')[1] || ''
+  } catch {
+    return ''
+  }
+}
+function park(keepPreview = true) {
   if (!doc) return
   const t = tabs.get(key)
+  if (keepPreview) t.preview = pagePreview()
   t.view = savedView()
   beforeSplit = null
   t.nodes = nodes
@@ -745,10 +806,13 @@ async function switchTab(op) {
   paintAll()
   chooseTool(t.tool || 'select')
   buttons()
+  preferredZoom = null
   if (t.view) {
-    ;({ z, tx, ty } = t.view)
-    position(false)
-  } else jump(0, t.sample || prefs.fit === 'page' ? true : prefs.fit, false)
+    restoreCamera(t.view, op.action === 'receiveTab')
+  } else {
+    jump(0, t.sample || prefs.fit === 'page' ? true : prefs.fit, false)
+    rememberViewport()
+  }
   split.refresh()
   if (split.key) resizePrimary(true)
   status(CheckCheck, '本机自动保存')
@@ -764,36 +828,30 @@ function trimCache() {
     .sort((a, b) => b.used - a.used)
   for (const item of warm.slice(split.key && split.key !== key ? 1 : 2)) unload(item)
 }
-async function closeTab(id) {
+function closeTab(id, moved = false) {
   const t = tabs.get(id)
   if (!t) return
   if (id === split.key) split.close()
   const order = layout.order(),
     idx = order.indexOf(id)
-  if (key === id) {
-    const next = order[idx + 1] || order[idx - 1]
-    if (next) {
-      const nextTab = tabs.get(next)
-      if (nextTab?.lazy) {
-        park()
-        send('openPath', { path: nextTab.path })
-      } else {
-        await switchTab({ key: next })
-      }
-    } else {
-      park()
-      $('#editor').hidden = true
-      $('#home').hidden = false
-    }
-  }
+  // Finish closing the saved tab even if loading its neighbour fails.
+  if (key === id) park(false)
   tabs.delete(id)
   split.refresh()
   if (!t.lazy) {
     unload(t)
-    send('release', { key: id })
+    if (!moved) send('release', { key: id })
   }
   layout.draw()
   saveSession()
+  if (!doc) {
+    const next = order[idx + 1] || order[idx - 1]
+    if (next) queue.unshift({ key: next })
+    else {
+      $('#editor').hidden = true
+      $('#home').hidden = false
+    }
+  }
 }
 function cycleTab(offset) {
   const order = layout.order()
@@ -2585,6 +2643,7 @@ navBackBtn.title = '返回跳转前位置 (Alt+Left)'
 navBackBtn.onclick = () => {
   const prev = navBackStack.pop()
   if (!prev) return
+  preferredZoom = null
   ;({ tx, ty, z } = prev)
   position(false)
   navBackBtn.hidden = !navBackStack.length
@@ -2988,11 +3047,43 @@ function help() {
 let split,
   openSettings,
   pendingRight = null
-let beforeSplit = null
+let beforeSplit = null, preferredZoom = null
+let viewportWidth = 0, viewportHeight = 0
+function rememberViewport() {
+  viewportWidth = view.clientWidth
+  viewportHeight = view.clientHeight
+}
 function savedView() {
-  if (!beforeSplit || locked) return { tx, ty, z, locked, noteMode }
-  const cy = view.clientHeight / 2
+  if (!beforeSplit || locked)
+    return { tx, ty, z, locked, noteMode, viewportWidth, viewportHeight, preferredZoom }
+  const cy = viewportHeight * 0.3
   return { ...beforeSplit, ty: cy - ((cy - ty) * beforeSplit.z) / z, locked, noteMode }
+}
+// Keep the PDF point used by the page counter at the same reading line.
+function restoreCamera(camera, moved = false) {
+  ;({ tx, ty, z } = camera)
+  preferredZoom = camera.preferredZoom || null
+  rememberViewport()
+  const oldHeight = camera.viewportHeight || viewportHeight
+  const anchor = (oldHeight * 0.3 - ty) / z
+  const p = pages[nearest(anchor)]
+  const resized = camera.viewportWidth && camera.viewportWidth !== viewportWidth
+  const clipped = !camera.viewportWidth && (tx < -1 || tx + p.w * z > viewportWidth + 1)
+  if (moved || resized || clipped) {
+    if (!locked) {
+      const desired = preferredZoom || z
+      z = Math.min(desired, Math.max(0.12, (viewportWidth - 40) / p.w))
+      preferredZoom = z < desired ? desired : null
+    }
+    tx = (viewportWidth - p.w * z) / 2
+  }
+  ty = viewportHeight * 0.3 - anchor * z
+  position(false)
+}
+function resizeReader() {
+  if (!doc || !view.clientWidth || !view.clientHeight || split.key) return
+  if (view.clientWidth === viewportWidth && view.clientHeight === viewportHeight) return
+  restoreCamera(savedView())
 }
 function resizePrimary(dual) {
   if (!doc) return
@@ -3002,19 +3093,18 @@ function resizePrimary(dual) {
   if (!dual) {
     const restored = savedView()
     beforeSplit = null
-    ;({ tx, ty, z } = restored)
-    position(false)
+    restoreCamera(restored, locked)
     return
   }
-  if (!beforeSplit) beforeSplit = { tx, z }
-  const prev = z,
-    anchor = (view.clientHeight / 2 - ty) / prev
+  if (!beforeSplit) beforeSplit = { tx, z, viewportWidth, viewportHeight, preferredZoom }
+  const anchor = (viewportHeight * 0.3 - ty) / z
+  rememberViewport()
   if (!locked) {
     const space = noteMode ? Math.min(290, view.clientWidth * 0.35) : 0
     z = clamp((view.clientWidth - 60) / (p.w + space), 0.18, 2.5)
-    ty = view.clientHeight / 2 - anchor * z
-    tx = (view.clientWidth - (p.w + space) * z) / 2
   }
+  ty = viewportHeight * 0.3 - anchor * z
+  tx = (viewportWidth - p.w * z) / 2
   position(false)
 }
 function compare(id) {
@@ -3085,6 +3175,7 @@ function organizePage(action) {
     if (!locked) {
       const left = Math.min(0, ...list.map((n) => n.x))
       const right = Math.max(page.w, ...list.map((n) => n.x + n.w))
+      preferredZoom = null
       z = clamp(
         Math.min((view.clientWidth - 48) / (right - left), (view.clientHeight - 52) / page.h),
         0.12,
@@ -3184,6 +3275,7 @@ function init() {
   document.body.append(controls)
   const lock = btn(LockOpen, '锁定页面大小', () => {
     setLock(!locked)
+    preferredZoom = null
     changed(false)
     notify(locked ? '已锁定当前缩放，仍可滚动和翻页' : '已解锁页面大小', 1600)
   })
@@ -3276,9 +3368,7 @@ function init() {
     if (!e.target.closest('#panel,[data-act=menu],#zoom,#shapes')) panel.hidden = true
     if (editing && !e.target.closest('#fmt,#view,#blockEditor')) finish()
   })
-  window.addEventListener('resize', () => {
-    if (doc) position(false)
-  })
+  new ResizeObserver(resizeReader).observe(view)
   window.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types?.includes('Files')) e.preventDefault()
   })
@@ -3297,6 +3387,13 @@ function init() {
     }
   })
   layout = workspace({
+    drag: (id) => send('dragTab', {
+      key: id,
+      multiple: String(tabs.size > 1),
+      name: tabs.get(id).name,
+      preview: id === key ? pagePreview() : tabs.get(id).preview || '',
+    }),
+    move: (key, target) => scheduleTab({ move: true, key, target }),
     tabs,
     active: currentKey,
     compare,

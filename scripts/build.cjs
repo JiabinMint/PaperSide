@@ -64,6 +64,8 @@ async function build() {
         ...libs.map((f) => '/r:' + payload + '/' + f),
         ...(test ? ['/define:TEST', 'tests/NativeTests.cs'] : []),
         'native/Host.cs',
+        'native/Windows.cs',
+        'native/TabGhost.cs',
         'native/Bundle.cs',
         'native/NoteStorage.cs',
         stage + '/version.cs',

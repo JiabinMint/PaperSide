@@ -114,6 +114,12 @@ fs.mkdirSync('tmp', { recursive: true })
       assert.deepEqual(errors, [])
       return
     }
+    if (process.env.MISSING_ONLY || process.env.WORKSPACE_ONLY) {
+      await require('./check-missing.cjs')({ page, click, wait, start })
+      assert.deepEqual(errors, [])
+      if (process.env.MISSING_ONLY) return
+      await start()
+    }
     if (process.env.WORKSPACE_ONLY) {
       await require('./check-workspace.cjs')({ page, click, wait, shot, start, exportPdf })
       assert.deepEqual(errors, [])

@@ -21,7 +21,16 @@ fs.writeFileSync(ui, 'damaged test file')
 run()
 assert.deepEqual(fs.readFileSync(ui), original)
 const log = fs.readFileSync(path.join(dir, 'tmp/native.log'), 'utf8')
-for (const event of ['rendered', 'location copy OK', 'location reset OK', 'saved', 'restored', 'export OK'])
+for (const event of [
+  'rendered',
+  'sample removed while open',
+  'location copy OK',
+  'location reset OK',
+  'window roundtrip OK',
+  'saved',
+  'restored',
+  'export OK',
+])
   assert.ok(log.includes(event), log)
 console.log('Standalone EXE OK: render, save, repair, reopen, export')
-fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 300 })
+fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
